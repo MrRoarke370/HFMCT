@@ -492,7 +492,13 @@ void analyze_load_order(const char *hellforge_root) {
         return;
     }
 
-    LoadOrderItem loaded;
+    const int max_loaded = 256;
+    LoadOrderItem *loaded = (LoadOrderItem *)calloc((size_t)max_loaded, sizeof(LoadOrderItem));
+    if (!loaded) {
+        fclose(f);
+        return;
+    }
+
     int loaded_count = 0;
     int in_loaded_array = 0;
     int in_problems_array = 0;
@@ -518,7 +524,7 @@ void analyze_load_order(const char *hellforge_root) {
             in_problems_array = 0;
         }
 
-        if (in_loaded_array && loaded_count < 256) {
+        if (in_loaded_array && loaded_count < max_loaded) {
             char *pos = strstr(line, "\"id\"");
             char *q1 = pos ? strchr(pos + 4, '"') : strchr(line, '"');
             if (q1) {
@@ -532,26 +538,27 @@ void analyze_load_order(const char *hellforge_root) {
                         continue;
                     }
 
-                    strncpy(loaded[loaded_count].id, parsed_id, MAX_STR - 1);
-                    loaded[loaded_count].id[MAX_STR - 1] = '\0';
+                    LoadOrderItem *curr = loaded + loaded_count;
+                    strncpy(curr->id, parsed_id, MAX_STR - 1);
+                    curr->id[MAX_STR - 1] = '\0';
 
-                    if (_stricmp(loaded[loaded_count].id, "vanilla-plus") == 0) {
+                    if (_stricmp(curr->id, "vanilla-plus") == 0) {
                         has_bundled_vp = 1;
                     }
-                    if (stristr_contains(loaded[loaded_count].id, "megapack")) {
+                    if (stristr_contains(curr->id, "megapack")) {
                         has_megapack_vp = 1;
                     }
 
                     int p_hits = 0;
                     for (int p = 0; p < patch_count; p++) {
-                        if (stristr_contains(patch_files[p].mod_source, loaded[loaded_count].id)) {
+                        if (stristr_contains(patch_files[p].mod_source, curr->id)) {
                             p_hits++;
                         }
                     }
-                    loaded[loaded_count].patch_hits = p_hits;
-                    loaded[loaded_count].priority_tier = classify_mod_tier(loaded[loaded_count].id, p_hits);
+                    curr->patch_hits = p_hits;
+                    curr->priority_tier = classify_mod_tier(curr->id, p_hits);
 
-                    gui_print("  %2d. %s\n", loaded_count + 1, loaded[loaded_count].id);
+                    gui_print("  %2d. %s\n", loaded_count + 1, curr->id);
                     loaded_count++;
                 }
             }
@@ -566,6 +573,7 @@ void analyze_load_order(const char *hellforge_root) {
 
     if (loaded_count == 0) {
         gui_print("  No external user mods listed in result.json.\n");
+        free(loaded);
         return;
     }
 
@@ -580,10 +588,12 @@ void analyze_load_order(const char *hellforge_root) {
     }
 
     for (int i = 0; i < loaded_count; i++) {
+        LoadOrderItem *item_i = loaded + i;
         for (int j = i + 1; j < loaded_count; j++) {
-            if (loaded[i].priority_tier > loaded[j].priority_tier) {
+            LoadOrderItem *item_j = loaded + j;
+            if (item_i->priority_tier > item_j->priority_tier) {
                 gui_print("  [ORDER WARNING] Broad/lower-tier mod '%s' (#%d) sits above '%s' (#%d) and may overwrite it.\n",
-                          loaded[i].id, i + 1, loaded[j].id, j + 1);
+                          item_i->id, i + 1, item_j->id, j + 1);
                 order_issues++;
             }
         }
@@ -597,16 +607,19 @@ void analyze_load_order(const char *hellforge_root) {
         int rank = 1;
         for (int tier = 1; tier <= 4; tier++) {
             for (int i = 0; i < loaded_count; i++) {
-                if (loaded[i].priority_tier == tier) {
+                LoadOrderItem *item = loaded + i;
+                if (item->priority_tier == tier) {
                     const char *label = (tier == 1) ? "Custom / F8 / Compat Patch" :
                                         (tier == 2) ? "HUD+ / UI / Visuals"        :
                                         (tier == 3) ? "Standalone Gameplay / AI"   :
                                                       "Broad Overhaul / Megapack";
-                    gui_print("  %2d. %-32s [%s]\n", rank++, loaded[i].id, label);
+                    gui_print("  %2d. %-32s [%s]\n", rank++, item->id, label);
                 }
             }
         }
     }
+
+    free(loaded);
 }
 
 /* ============================================================================
