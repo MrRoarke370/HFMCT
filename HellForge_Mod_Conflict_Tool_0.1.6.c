@@ -385,9 +385,9 @@ void scan_latest_session_log(const char *hellforge_root) {
 /* ============================================================================
  * SECTION 8B: LOAD ORDER ANALYZER & RECOMMENDER
  * Reads 'mods.loaded' and 'mods.problems' from the newest session's result.json
- * (where top = highest priority, bottom = loads first), flags mods left out,
- * detects Vanilla Plus Megapack + bundled vanilla-plus overlap, and suggests a
- * 4-tier top-to-bottom load order.
+ * (skipping HellForge's built-in system modules), flags mods left out, detects
+ * Vanilla Plus Megapack + bundled vanilla-plus overlap, and suggests a 4-tier
+ * top-to-bottom load order.
  * ============================================================================ */
 typedef struct {
     char id[MAX_STR];
@@ -395,7 +395,6 @@ typedef struct {
     int patch_hits;
 } LoadOrderItem;
 
-/* Case-insensitive substring helper */
 int stristr_contains(const char *haystack, const char *needle) {
     if (!haystack || !needle || !*needle) {
         return 0;
@@ -407,6 +406,12 @@ int stristr_contains(const char *haystack, const char *needle) {
         }
     }
     return 0;
+}
+
+int is_hellforge_builtin(const char *mod_id) {
+    return (stristr_contains(mod_id, "skyeshade.hell-forge") ||
+            stristr_contains(mod_id, "hellforge.editor") ||
+            stristr_contains(mod_id, "zz.local.stats"));
 }
 
 int classify_mod_tier(const char *mod_id, int patch_count_for_mod) {
@@ -460,7 +465,7 @@ void analyze_load_order(const char *hellforge_root) {
     char newest_folder[MAX_PATH] = {0};
 
     do {
-        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) {
+        if (*fd.cFileName == '.') {
             continue;
         }
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
@@ -487,7 +492,7 @@ void analyze_load_order(const char *hellforge_root) {
         return;
     }
 
-    LoadOrderItem loaded[256];
+    LoadOrderItem loaded;
     int loaded_count = 0;
     int in_loaded_array = 0;
     int in_problems_array = 0;
@@ -495,7 +500,7 @@ void analyze_load_order(const char *hellforge_root) {
     int has_megapack_vp = 0;
     char line[LINE_BUF];
 
-    gui_print("\n--- Current Session Load Order (Top = Wins, Bottom = Loads First) ---\n");
+    gui_print("\n--- Current Session Active Mods (From result.json) ---\n");
 
     while (fgets(line, sizeof(line), f)) {
         if (strstr(line, "\"loaded\"")) {
@@ -519,8 +524,16 @@ void analyze_load_order(const char *hellforge_root) {
             if (q1) {
                 char *q2 = strchr(q1 + 1, '"');
                 if (q2 && (q2 - q1 - 1) > 0 && (q2 - q1 - 1) < MAX_STR) {
-                    strncpy(loaded[loaded_count].id, q1 + 1, q2 - q1 - 1);
-                    loaded[loaded_count].id[q2 - q1 - 1] = '\0';
+                    char parsed_id[MAX_STR] = {0};
+                    strncpy(parsed_id, q1 + 1, q2 - q1 - 1);
+
+                    /* Skip HellForge's internal runtime modules */
+                    if (is_hellforge_builtin(parsed_id)) {
+                        continue;
+                    }
+
+                    strncpy(loaded[loaded_count].id, parsed_id, MAX_STR - 1);
+                    loaded[loaded_count].id[MAX_STR - 1] = '\0';
 
                     if (_stricmp(loaded[loaded_count].id, "vanilla-plus") == 0) {
                         has_bundled_vp = 1;
@@ -552,7 +565,7 @@ void analyze_load_order(const char *hellforge_root) {
     fclose(f);
 
     if (loaded_count == 0) {
-        gui_print("  No loaded mods listed in result.json.\n");
+        gui_print("  No external user mods listed in result.json.\n");
         return;
     }
 
@@ -577,7 +590,7 @@ void analyze_load_order(const char *hellforge_root) {
     }
 
     if (order_issues == 0) {
-        gui_print("  Your current load order follows all 4 top-wins priority rules.\n");
+        gui_print("  Your active mod load order follows all 4 top-wins priority rules.\n");
     } else {
         gui_print("\n--- Recommended Load Order (Drag in HellForge Mods Page: Top -> Bottom) ---\n");
         gui_print("   0. Local Stats (In-Game F8 Editor)   [Always Highest Priority]\n");
@@ -631,8 +644,9 @@ void copy_results_to_clipboard(HWND hwnd) {
 /* ============================================================================
  * SECTION 10: MASTER SCAN CONTROLLER (TRIGGERED BY "SCAN" BUTTON)
  * Resets previous results, resolves whether the user picked the HellForge root
- * folder or the 'mods' subfolder directly, scans all folders and .zip files,
- * checks the newest session's modloader.log, and prints everything in the GUI.
+ * folder or a mods subfolder directly, skips dot-prefixed cache folders like
+ * '.unpacked', scans all folders and .zip files, checks the newest session's
+ * modloader.log and result.json, and prints everything in the GUI.
  * ============================================================================ */
 void run_conflict_scan(const char *selected_path) {
     id_count       = 0;
@@ -661,14 +675,21 @@ void run_conflict_scan(const char *selected_path) {
 
     DWORD attr = GetFileAttributesA(sub_mods);
     if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        /* User selected the root HellForge directory (e.g., D:\HellForge) */
         strncpy(hellforge_root, clean_path, MAX_PATH - 1);
         strncpy(target_mods_dir, sub_mods, MAX_PATH - 1);
     } else {
+        /* User selected a mods folder directly (e.g., D:\HellForge\mods or ...\0.5.0mods) */
         strncpy(target_mods_dir, clean_path, MAX_PATH - 1);
         strncpy(hellforge_root, clean_path, MAX_PATH - 1);
-        char *last_slash = strrchr(hellforge_root, '\\');
-        if (last_slash && _stricmp(last_slash + 1, "mods") == 0) {
-            *last_slash = '\0';
+
+        char check_logs[MAX_PATH];
+        snprintf(check_logs, sizeof(check_logs), "%s\\logs", hellforge_root);
+        if (GetFileAttributesA(check_logs) == INVALID_FILE_ATTRIBUTES) {
+            char *last_slash = strrchr(hellforge_root, '\\');
+            if (last_slash && (last_slash - hellforge_root) > 2) {
+                *last_slash = '\0';
+            }
         }
     }
     hellforge_root[MAX_PATH - 1]  = '\0';
@@ -688,7 +709,8 @@ void run_conflict_scan(const char *selected_path) {
     gui_print("=== Scanning Mods in: %s ===\n\n", target_mods_dir);
 
     do {
-        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) {
+        /* Skip '.', '..', and HellForge's internal '.unpacked' cache folder */
+        if (*fd.cFileName == '.') {
             continue;
         }
 
