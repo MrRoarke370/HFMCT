@@ -2,7 +2,7 @@
 Mod Conflict Tool for HellForge
 # HFMCT — HellForge Mod Conflict Tool
 
-A lightweight, native Windows C utility with a built-in GUI for detecting mod conflicts, duplicate mod IDs, binary patch overlaps, runtime collisions, and load-order issues in **Helldivers 2** installations using **HellForge**.
+A lightweight, native Windows C utility for detecting mod conflicts, duplicate mod IDs, binary patch overlaps, runtime collisions, and load-order issues in **Helldivers 2** installations using **HellForge**.
 
 ---
 
@@ -32,24 +32,6 @@ A lightweight, native Windows C utility with a built-in GUI for detecting mod co
 > **Tip:** To arrange your mods in HellForge's **Mods** page, remember that **top wins** and **bottom loads first**—and any changes saved in the in-game **F8 Editor (`Local Stats`)** always apply on top of every mod automatically.
 
 ---
-
-## Building from Source
-
-### Option 1: Microsoft Visual Studio (MSVC)
-1. Open **x64 Native Tools Command Prompt for VS**.
-2. Navigate to the folder containing `hf_conflict_gui.c` and run:
-   ```cmd
-   cl /O2 hf_conflict_gui.c /link /SUBSYSTEM:WINDOWS
-   ```
-
-### Option 2: MinGW-w64 (GCC)
-1. Open **Command Prompt** in the folder containing `hf_conflict_gui.c` and run:
-   ```cmd
-   gcc -O2 -mwindows hf_conflict_gui.c -lole32 -o hf_conflict_gui.exe
-   ```
-
----
-
 ## License
 
 This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see the [LICENSE](LICENSE) file for details.
