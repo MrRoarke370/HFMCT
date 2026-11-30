@@ -617,15 +617,15 @@ void analyze_load_order(const char *hellforge_root) {
 
     gui_print("\n--- Current Session Active Entries (From result.json) ---\n");
     while (fgets(line, sizeof(line), f)) {
-        if (strstr(line, "\x22loaded\x22"))   { in_loaded_array = 1; in_problems_array = 0; continue; }
-        if (strstr(line, "\x22problems\x22")) { in_loaded_array = 0; in_problems_array = 1; continue; }
-        if (strchr(line, ']'))                { in_loaded_array = 0; in_problems_array = 0; }
+        if (strstr(line, "\"loaded\""))   { in_loaded_array = 1; in_problems_array = 0; continue; }
+        if (strstr(line, "\"problems\"")) { in_loaded_array = 0; in_problems_array = 1; continue; }
+        if (strchr(line, ']'))            { in_loaded_array = 0; in_problems_array = 0; }
 
         if (in_loaded_array) {
-            char *pos = strstr(line, "\x22id\x22");
-            char *q1 = pos ? strchr(pos + 4, '\x22') : strchr(line, '\x22');
+            char *pos = strstr(line, "\"id\"");
+            char *q1 = pos ? strchr(pos + 4, '"') : strchr(line, '"');
             if (q1) {
-                char *q2 = strchr(q1 + 1, '\x22');
+                char *q2 = strchr(q1 + 1, '"');
                 if (q2 && (q2 - q1 - 1) > 0 && (q2 - q1 - 1) < MAX_STR) {
                     char parsed_id[MAX_STR] = {0};
                     strncpy(parsed_id, q1 + 1, q2 - q1 - 1);
@@ -637,7 +637,7 @@ void analyze_load_order(const char *hellforge_root) {
                 }
             }
         } else if (in_problems_array) {
-            if (strstr(line, "\x22id\x22") || strstr(line, "\x22reason\x22") || strstr(line, "\x22error\x22")) {
+            if (strstr(line, "\"id\"") || strstr(line, "\"reason\"") || strstr(line, "\"error\"")) {
                 gui_print("  [LOAD PROBLEM] %s", line);
                 conflict_count++;
             }
