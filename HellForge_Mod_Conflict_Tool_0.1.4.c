@@ -148,7 +148,6 @@ void register_patch_file(const char *filename, const char *mod_source) {
     }
 }
 
-
 /* ============================================================================
  * SECTION 5: JSON STREAM PARSER
  * Reads lines from any open FILE* stream (unpacked file or tar.exe pipe) to
@@ -317,7 +316,6 @@ void scan_directory(const char *base_path, const char *root_mod_name) {
 
     FindClose(hFind);
 }
-
 
 /* ============================================================================
  * SECTION 8: AUTOMATIC LATEST SESSION LOG PARSER
@@ -598,7 +596,6 @@ void analyze_load_order(const char *hellforge_root) {
     }
 }
 
-
 /* ============================================================================
  * SECTION 9: COPY RESULTS TO CLIPBOARD HELPER
  * Copies the current in-window scan results directly to the Windows clipboard
@@ -833,6 +830,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
  * SECTION 12: WINDOWS GUI ENTRY POINT (WinMain)
  * Initializes COM (for the folder picker dialog), registers the main window
  * class, displays the window, and runs the standard Windows message loop.
+ * MrRoarke370
  * ============================================================================ */
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
     (void)hPrevInstance;
