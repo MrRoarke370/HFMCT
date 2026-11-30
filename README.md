@@ -24,7 +24,7 @@ A lightweight, native Windows C utility with a built-in GUI for detecting mod co
 
 ## How to Use
 
-1. Launch **`hf_conflict_gui.exe`** (or **`HFMCT.exe`**).
+1. Launch **`HFMCT.exe`**).
 2. Click **Browse...** and select your HellForge folder (e.g., `D:\HellForge`) or your `mods` subfolder (`D:\HellForge\mods`).
 3. Click **Scan for Conflicts**.
 4. Review all flagged ID conflicts, `.patch_` overlaps, runtime log warnings, and load-order recommendations directly inside the window, or click **Copy Results** to copy the report to your clipboard.
