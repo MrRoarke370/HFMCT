@@ -121,6 +121,15 @@ void register_patch_file(const char *filename, const char *mod_source) {
         return;
     }
 
+    /* Deduplicate: skip if this mod already recorded this base archive hash */
+    for (int i = 0; i < patch_count; i++) {
+        if (_stricmp(patch_files[i].key, base_hash) == 0 &&
+            _stricmp(patch_files[i].mod_source, mod_source) == 0) {
+            return;
+        }
+    }
+
+    /* Check if a different mod already touches this base archive */
     for (int i = 0; i < patch_count; i++) {
         if (_stricmp(patch_files[i].key, base_hash) == 0 &&
             _stricmp(patch_files[i].mod_source, mod_source) != 0) {
@@ -138,6 +147,7 @@ void register_patch_file(const char *filename, const char *mod_source) {
         patch_count++;
     }
 }
+
 
 /* ============================================================================
  * SECTION 5: JSON STREAM PARSER
@@ -840,8 +850,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     RegisterClassA(&wc);
 
+    char window_title[128];
+    snprintf(window_title, sizeof(window_title),
+             "HellForge Mod Conflict Scanner v%s", APP_VERSION);
+
     HWND hwnd = CreateWindowExA(
-        0, CLASS_NAME, "HellForge Mod Conflict Scanner",
+        0, CLASS_NAME, window_title,
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, 845, 510,
         NULL, NULL, hInstance, NULL
