@@ -383,27 +383,23 @@ void scan_latest_session_log(const char *hellforge_root) {
 }
 
 /* ============================================================================
- * SECTION 8B: LOAD ORDER ANALYZER & RECOMMENDER
- * Reads 'mods.loaded' and 'mods.problems' from the newest session's result.json
- * (skipping HellForge's built-in system modules), flags mods left out, detects
- * Vanilla Plus Megapack + bundled vanilla-plus overlap, and suggests a 4-tier
- * top-to-bottom load order.
+ * SECTION 8B: LOAD ORDER ANALYZER & PLAIN-ENGLISH SUMMARY GENERATOR
+ * Reads 'mods.loaded' and 'mods.problems' from the newest session's result.json,
+ * checks active load order, and appends a plain-English ("layman terms")
+ * summary grouping overlapping game files and recommending a Top -> Bottom
+ * order for all scanned mods (even when bundled inside a HellForge Modpack).
  * ============================================================================ */
 typedef struct {
     char id[MAX_STR];
-    int priority_tier; /* 1 = Top (Custom/F8/Patches), 2 = HUD/UI, 3 = Gameplay/AI, 4 = Bottom (Megapacks/Overhauls) */
+    int priority_tier;
     int patch_hits;
 } LoadOrderItem;
 
 int stristr_contains(const char *haystack, const char *needle) {
-    if (!haystack || !needle || !*needle) {
-        return 0;
-    }
+    if (!haystack || !needle || !*needle) return 0;
     size_t nlen = strlen(needle);
     for (const char *p = haystack; *p != '\0'; p++) {
-        if (_strnicmp(p, needle, nlen) == 0) {
-            return 1;
-        }
+        if (_strnicmp(p, needle, nlen) == 0) return 1;
     }
     return 0;
 }
@@ -414,156 +410,234 @@ int is_hellforge_builtin(const char *mod_id) {
             stristr_contains(mod_id, "zz.local.stats"));
 }
 
-int classify_mod_tier(const char *mod_id, int patch_count_for_mod) {
-    /* Tier 1 (Top): Personal F8 stat exports, custom tweaks, and compatibility patches */
-    if (stristr_contains(mod_id, "f8") ||
-        stristr_contains(mod_id, "local") ||
-        stristr_contains(mod_id, "custom") ||
-        stristr_contains(mod_id, "tweak") ||
-        stristr_contains(mod_id, "override") ||
-        stristr_contains(mod_id, "patch") ||
-        stristr_contains(mod_id, "fix")) {
-        return 1;
-    }
-
-    /* Tier 2: HUD+ and visual/UI/audio mods */
-    if (stristr_contains(mod_id, "hud") ||
-        stristr_contains(mod_id, "ui") ||
-        stristr_contains(mod_id, "color") ||
-        stristr_contains(mod_id, "visual") ||
-        stristr_contains(mod_id, "icon") ||
-        stristr_contains(mod_id, "audio") ||
-        stristr_contains(mod_id, "sound")) {
-        return 2;
-    }
-
-    /* Tier 4 (Bottom): Broad overhauls, Vanilla Plus Megapack, and All-In-One packs */
-    if (stristr_contains(mod_id, "vanilla-plus") ||
-        stristr_contains(mod_id, "vanillaplus") ||
-        stristr_contains(mod_id, "megapack") ||
-        stristr_contains(mod_id, "aio") ||
-        stristr_contains(mod_id, "overhaul") ||
-        patch_count_for_mod >= 5) {
-        return 4;
-    }
-
-    /* Tier 3 (Middle): Standalone gameplay, weapon, stratagem, and AI mods */
+int classify_mod_tier(const char *mod_name, int patch_count_for_mod) {
+    if (stristr_contains(mod_name, "shared loader") || stristr_contains(mod_name, "shared-loader") ||
+        stristr_contains(mod_name, "framework") || stristr_contains(mod_name, "library")) return 5;
+    if (stristr_contains(mod_name, "f8") || stristr_contains(mod_name, "local") ||
+        stristr_contains(mod_name, "custom") || stristr_contains(mod_name, "tweak") ||
+        stristr_contains(mod_name, "override") || stristr_contains(mod_name, "patch") ||
+        stristr_contains(mod_name, "fix")) return 1;
+    if (stristr_contains(mod_name, "hud") || stristr_contains(mod_name, "sight") ||
+        stristr_contains(mod_name, "scope") || stristr_contains(mod_name, "ui") ||
+        stristr_contains(mod_name, "color") || stristr_contains(mod_name, "visual") ||
+        stristr_contains(mod_name, "icon") || stristr_contains(mod_name, "audio") ||
+        stristr_contains(mod_name, "sound")) return 2;
+    if (stristr_contains(mod_name, "vanilla-plus") || stristr_contains(mod_name, "vanilla plus") ||
+        stristr_contains(mod_name, "vanillaplus") || stristr_contains(mod_name, "megapack") ||
+        stristr_contains(mod_name, "aio") || stristr_contains(mod_name, "overhaul") ||
+        patch_count_for_mod >= 5) return 4;
     return 3;
 }
 
+const char *get_tier_plain_reason(int tier) {
+    switch (tier) {
+        case 1: return "Top Priority - Your custom tweaks & fixes always win";
+        case 2: return "Visuals / HUD / Sight - Kept above overhauls so visuals aren't overwritten";
+        case 3: return "Gameplay & Stratagem Packs - Adds new content on top of base overhauls";
+        case 4: return "Broad Overhaul / Megapack - Loads early so specific mods above can override it";
+        case 5: return "Shared Loader / Framework - Loads first at the bottom so other mods can use it";
+        default: return "Standard Mod";
+    }
+}
+
+void print_layman_summary(int using_modpack) {
+    gui_print("\n====================================================================\n");
+    gui_print("  WHAT YOUR SCAN RESULTS TELL YOU (PLAIN-ENGLISH SUMMARY)\n");
+    gui_print("====================================================================\n\n");
+
+    int dup_ids = 0;
+    for (int i = 0; i < id_count; i++) {
+        for (int j = 0; j < i; j++) {
+            if (_stricmp((mod_ids + i)->key, (mod_ids + j)->key) == 0) {
+                dup_ids++;
+                break;
+            }
+        }
+    }
+
+    gui_print("1. DUPLICATE MOD CHECK (WILL HELLFORGE BLOCK ANY MODS?)\n");
+    if (dup_ids == 0) {
+        gui_print("   * Good news: 0 duplicate mod IDs were found across your %d mods.\n", id_count);
+        gui_print("   * HellForge will not refuse or block any of your mods from loading.\n\n");
+    } else {
+        gui_print("   * Action needed: %d duplicate mod ID(s) were found (see [ID CONFLICT] above).\n", dup_ids);
+        gui_print("   * Delete the older duplicate .zip or folder so HellForge doesn't block both.\n\n");
+    }
+
+    gui_print("2. SHARED GAME FILE OVERLAPS (WHO OVERWRITES WHOM?)\n");
+    char *unique_hashes = (char *)calloc((size_t)MAX_ENTRIES, MAX_STR);
+    int unique_hash_count = 0;
+    int overlapping_archive_count = 0;
+
+    if (unique_hashes) {
+        for (int i = 0; i < patch_count; i++) {
+            int seen = 0;
+            for (int u = 0; u < unique_hash_count; u++) {
+                if (_stricmp(unique_hashes + (u * MAX_STR), (patch_files + i)->key) == 0) {
+                    seen = 1;
+                    break;
+                }
+            }
+            if (!seen && unique_hash_count < MAX_ENTRIES) {
+                char *dst = unique_hashes + (unique_hash_count * MAX_STR);
+                strncpy(dst, (patch_files + i)->key, MAX_STR - 1);
+                *(dst + MAX_STR - 1) = '\0';
+                unique_hash_count++;
+            }
+        }
+
+        for (int u = 0; u < unique_hash_count; u++) {
+            char *cur_hash = unique_hashes + (u * MAX_STR);
+            int touching_mods = 0;
+            for (int i = 0; i < patch_count; i++) {
+                if (_stricmp((patch_files + i)->key, cur_hash) == 0) touching_mods++;
+            }
+            if (touching_mods >= 2) {
+                overlapping_archive_count++;
+                gui_print("   * Game Archive '%s' is edited by %d mods:\n", cur_hash, touching_mods);
+                for (int i = 0; i < patch_count; i++) {
+                    if (_stricmp((patch_files + i)->key, cur_hash) == 0) {
+                        gui_print("       - %s\n", (patch_files + i)->mod_source);
+                    }
+                }
+            }
+        }
+        free(unique_hashes);
+    }
+
+    if (overlapping_archive_count == 0) {
+        gui_print("   * Clean: None of your mods edit the same binary game archive files.\n\n");
+    } else {
+        gui_print("   * What this means: When multiple mods edit the same game archive, whichever\n");
+        gui_print("     mod sits HIGHER in your HellForge list wins for that shared file, and\n");
+        gui_print("     the lower mod's edits to that specific file get overwritten.\n\n");
+    }
+
+    gui_print("3. RECOMMENDED MOD ORDER (TOP = WINS, BOTTOM = LOADS FIRST)\n");
+    if (using_modpack) {
+        gui_print("   * Note: Your mods are currently grouped inside a HellForge Modpack.\n");
+        gui_print("     Open that Modpack in HellForge's Mods tab and arrange them in this order:\n\n");
+    } else {
+        gui_print("   * Arrange your mods in HellForge's Mods tab from Top to Bottom:\n\n");
+    }
+
+    LoadOrderItem *all_mods = (LoadOrderItem *)calloc((size_t)MAX_ENTRIES, sizeof(LoadOrderItem));
+    int all_mod_count = 0;
+
+    if (all_mods) {
+        for (int i = 0; i < id_count; i++) {
+            int exists = 0;
+            for (int k = 0; k < all_mod_count; k++) {
+                if (_stricmp((all_mods + k)->id, (mod_ids + i)->mod_source) == 0) { exists = 1; break; }
+            }
+            if (!exists && all_mod_count < MAX_ENTRIES) {
+                LoadOrderItem *dst = all_mods + all_mod_count;
+                strncpy(dst->id, (mod_ids + i)->mod_source, MAX_STR - 1);
+                *(dst->id + MAX_STR - 1) = '\0';
+                all_mod_count++;
+            }
+        }
+
+        for (int i = 0; i < patch_count; i++) {
+            int exists = 0;
+            for (int k = 0; k < all_mod_count; k++) {
+                if (_stricmp((all_mods + k)->id, (patch_files + i)->mod_source) == 0) { exists = 1; break; }
+            }
+            if (!exists && all_mod_count < MAX_ENTRIES) {
+                LoadOrderItem *dst = all_mods + all_mod_count;
+                strncpy(dst->id, (patch_files + i)->mod_source, MAX_STR - 1);
+                *(dst->id + MAX_STR - 1) = '\0';
+                all_mod_count++;
+            }
+        }
+
+        for (int k = 0; k < all_mod_count; k++) {
+            LoadOrderItem *item = all_mods + k;
+            int p_hits = 0;
+            for (int p = 0; p < patch_count; p++) {
+                if (_stricmp((patch_files + p)->mod_source, item->id) == 0) p_hits++;
+            }
+            item->patch_hits = p_hits;
+            item->priority_tier = classify_mod_tier(item->id, p_hits);
+        }
+
+        gui_print("   0. [In-Game F8 Local Stats] -> Always sits at the very top automatically\n");
+        int rank = 1;
+        for (int tier = 1; tier <= 5; tier++) {
+            int tier_has_items = 0;
+            for (int k = 0; k < all_mod_count; k++) {
+                LoadOrderItem *item = all_mods + k;
+                if (item->priority_tier == tier) {
+                    if (!tier_has_items) {
+                        gui_print("\n   -- Tier %d: %s --\n", tier, get_tier_plain_reason(tier));
+                        tier_has_items = 1;
+                    }
+                    gui_print("   %2d. %s\n", rank++, item->id);
+                }
+            }
+        }
+        free(all_mods);
+    }
+}
 void analyze_load_order(const char *hellforge_root) {
     char sessions_search[MAX_PATH];
     snprintf(sessions_search, sizeof(sessions_search), "%s\\logs\\sessions\\*", hellforge_root);
 
     WIN32_FIND_DATAA fd;
     HANDLE hFind = FindFirstFileA(sessions_search, &fd);
-    if (hFind == INVALID_HANDLE_VALUE) {
-        return;
-    }
+    if (hFind == INVALID_HANDLE_VALUE) { print_layman_summary(0); return; }
 
     FILETIME newest_time = {0, 0};
     char newest_folder[MAX_PATH] = {0};
-
     do {
-        if (*fd.cFileName == '.') {
-            continue;
-        }
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (CompareFileTime(&fd.ftLastWriteTime, &newest_time) > 0) {
-                newest_time = fd.ftLastWriteTime;
-                strncpy(newest_folder, fd.cFileName, MAX_PATH - 1);
-                newest_folder[MAX_PATH - 1] = '\0';
-            }
+        if (*fd.cFileName == '.') continue;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && CompareFileTime(&fd.ftLastWriteTime, &newest_time) > 0) {
+            newest_time = fd.ftLastWriteTime;
+            strncpy(newest_folder, fd.cFileName, MAX_PATH - 1);
+            *(newest_folder + MAX_PATH - 1) = '\0';
         }
     } while (FindNextFileA(hFind, &fd));
     FindClose(hFind);
 
-    if (*newest_folder == '\0') {
-        return;
-    }
+    if (*newest_folder == '\0') { print_layman_summary(0); return; }
 
     char result_path[MAX_PATH];
-    snprintf(result_path, sizeof(result_path), "%s\\logs\\sessions\\%s\\result.json",
-             hellforge_root, newest_folder);
+    snprintf(result_path, sizeof(result_path), "%s\\logs\\sessions\\%s\\result.json", hellforge_root, newest_folder);
 
     FILE *f = fopen(result_path, "r");
     if (!f) {
-        gui_print("\n--- Load Order Analysis ---\nNo result.json found yet. Launch HellForge once to generate a session load order.\n");
+        gui_print("\n--- Session Load Order Check ---\nNo result.json found yet. Launch HellForge once to generate a session load order.\n");
+        print_layman_summary(0);
         return;
     }
 
-    const int max_loaded = 256;
-    LoadOrderItem *loaded = (LoadOrderItem *)calloc((size_t)max_loaded, sizeof(LoadOrderItem));
-    if (!loaded) {
-        fclose(f);
-        return;
-    }
-
-    int loaded_count = 0;
-    int in_loaded_array = 0;
-    int in_problems_array = 0;
-    int has_bundled_vp = 0;
-    int has_megapack_vp = 0;
+    int in_loaded_array = 0, in_problems_array = 0;
+    int has_bundled_vp = 0, has_megapack_vp = 0, using_modpack = 0, active_idx = 0;
     char line[LINE_BUF];
 
-    gui_print("\n--- Current Session Active Mods (From result.json) ---\n");
-
+    gui_print("\n--- Current Session Active Entries (From result.json) ---\n");
     while (fgets(line, sizeof(line), f)) {
-        if (strstr(line, "\"loaded\"")) {
-            in_loaded_array = 1;
-            in_problems_array = 0;
-            continue;
-        }
-        if (strstr(line, "\"problems\"")) {
-            in_loaded_array = 0;
-            in_problems_array = 1;
-            continue;
-        }
-        if (strchr(line, ']')) {
-            in_loaded_array = 0;
-            in_problems_array = 0;
-        }
+        if (strstr(line, "\x22loaded\x22"))   { in_loaded_array = 1; in_problems_array = 0; continue; }
+        if (strstr(line, "\x22problems\x22")) { in_loaded_array = 0; in_problems_array = 1; continue; }
+        if (strchr(line, ']'))                { in_loaded_array = 0; in_problems_array = 0; }
 
-        if (in_loaded_array && loaded_count < max_loaded) {
-            char *pos = strstr(line, "\"id\"");
-            char *q1 = pos ? strchr(pos + 4, '"') : strchr(line, '"');
+        if (in_loaded_array) {
+            char *pos = strstr(line, "\x22id\x22");
+            char *q1 = pos ? strchr(pos + 4, '\x22') : strchr(line, '\x22');
             if (q1) {
-                char *q2 = strchr(q1 + 1, '"');
+                char *q2 = strchr(q1 + 1, '\x22');
                 if (q2 && (q2 - q1 - 1) > 0 && (q2 - q1 - 1) < MAX_STR) {
                     char parsed_id[MAX_STR] = {0};
                     strncpy(parsed_id, q1 + 1, q2 - q1 - 1);
-
-                    /* Skip HellForge's internal runtime modules */
-                    if (is_hellforge_builtin(parsed_id)) {
-                        continue;
-                    }
-
-                    LoadOrderItem *curr = loaded + loaded_count;
-                    strncpy(curr->id, parsed_id, MAX_STR - 1);
-                    curr->id[MAX_STR - 1] = '\0';
-
-                    if (_stricmp(curr->id, "vanilla-plus") == 0) {
-                        has_bundled_vp = 1;
-                    }
-                    if (stristr_contains(curr->id, "megapack")) {
-                        has_megapack_vp = 1;
-                    }
-
-                    int p_hits = 0;
-                    for (int p = 0; p < patch_count; p++) {
-                        if (stristr_contains(patch_files[p].mod_source, curr->id)) {
-                            p_hits++;
-                        }
-                    }
-                    curr->patch_hits = p_hits;
-                    curr->priority_tier = classify_mod_tier(curr->id, p_hits);
-
-                    gui_print("  %2d. %s\n", loaded_count + 1, curr->id);
-                    loaded_count++;
+                    if (is_hellforge_builtin(parsed_id)) continue;
+                    if (_strnicmp(parsed_id, "pack.", 5) == 0) using_modpack = 1;
+                    if (_stricmp(parsed_id, "vanilla-plus") == 0) has_bundled_vp = 1;
+                    if (stristr_contains(parsed_id, "megapack")) has_megapack_vp = 1;
+                    gui_print("  %2d. %s\n", ++active_idx, parsed_id);
                 }
             }
         } else if (in_problems_array) {
-            if (strstr(line, "\"id\"") || strstr(line, "\"reason\"") || strstr(line, "\"error\"")) {
+            if (strstr(line, "\x22id\x22") || strstr(line, "\x22reason\x22") || strstr(line, "\x22error\x22")) {
                 gui_print("  [LOAD PROBLEM] %s", line);
                 conflict_count++;
             }
@@ -571,55 +645,13 @@ void analyze_load_order(const char *hellforge_root) {
     }
     fclose(f);
 
-    if (loaded_count == 0) {
-        gui_print("  No external user mods listed in result.json.\n");
-        free(loaded);
-        return;
-    }
-
-    int order_issues = 0;
-    gui_print("\n--- Load Order Problems & Recommendations ---\n");
-
     if (has_bundled_vp && has_megapack_vp) {
         gui_print("  [PACK OVERLAP] Both bundled 'vanilla-plus' and a Vanilla Plus Megapack are active.\n"
                   "                 Disable the bundled 'vanilla-plus' mod to avoid duplicate stat/feature conflicts.\n");
-        order_issues++;
         conflict_count++;
     }
 
-    for (int i = 0; i < loaded_count; i++) {
-        LoadOrderItem *item_i = loaded + i;
-        for (int j = i + 1; j < loaded_count; j++) {
-            LoadOrderItem *item_j = loaded + j;
-            if (item_i->priority_tier > item_j->priority_tier) {
-                gui_print("  [ORDER WARNING] Broad/lower-tier mod '%s' (#%d) sits above '%s' (#%d) and may overwrite it.\n",
-                          item_i->id, i + 1, item_j->id, j + 1);
-                order_issues++;
-            }
-        }
-    }
-
-    if (order_issues == 0) {
-        gui_print("  Your active mod load order follows all 4 top-wins priority rules.\n");
-    } else {
-        gui_print("\n--- Recommended Load Order (Drag in HellForge Mods Page: Top -> Bottom) ---\n");
-        gui_print("   0. Local Stats (In-Game F8 Editor)   [Always Highest Priority]\n");
-        int rank = 1;
-        for (int tier = 1; tier <= 4; tier++) {
-            for (int i = 0; i < loaded_count; i++) {
-                LoadOrderItem *item = loaded + i;
-                if (item->priority_tier == tier) {
-                    const char *label = (tier == 1) ? "Custom / F8 / Compat Patch" :
-                                        (tier == 2) ? "HUD+ / UI / Visuals"        :
-                                        (tier == 3) ? "Standalone Gameplay / AI"   :
-                                                      "Broad Overhaul / Megapack";
-                    gui_print("  %2d. %-32s [%s]\n", rank++, item->id, label);
-                }
-            }
-        }
-    }
-
-    free(loaded);
+    print_layman_summary(using_modpack);
 }
 
 /* ============================================================================
