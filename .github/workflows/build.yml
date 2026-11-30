@@ -25,8 +25,11 @@ jobs:
           arch: x64
 
       - name: Compile HFMCT.exe
-        run: |
-          cl /O2 /W3 *.c /Fe:HFMCT.exe /link /SUBSYSTEM:WINDOWS
+      shell: cmd
+      run: |
+        set VER=0.1.4
+        if "%GITHUB_REF_TYPE%"=="tag" set VER=%GITHUB_REF_NAME:v=%
+        cl /O2 /W3 /DAPP_VERSION=\"%VER%\" *.c /Fe:HFMCT.exe /link /SUBSYSTEM:WINDOWS
 
       - name: Upload HFMCT.exe as Build Artifact
         uses: actions/upload-artifact@v4
