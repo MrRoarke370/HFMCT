@@ -19,26 +19,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Determine Version
+        shell: cmd
+        run: |
+          set VER=0.1.4
+          if "%GITHUB_REF_TYPE%"=="tag" set VER=%GITHUB_REF_NAME:v=%
+          echo APP_VER=%VER%>> %GITHUB_ENV%
+
       - name: Setup MSVC developer environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
 
       - name: Compile HFMCT.exe
-      shell: cmd
-      run: |
-        set VER=0.1.4
-        if "%GITHUB_REF_TYPE%"=="tag" set VER=%GITHUB_REF_NAME:v=%
-        cl /O2 /W3 /DAPP_VERSION=\"%VER%\" *.c /Fe:HFMCT.exe /link /SUBSYSTEM:WINDOWS
+        shell: cmd
+        run: |
+          cl /O2 /W3 /DAPP_VERSION=\"%APP_VER%\" *.c /Fe:HFMCT-v%APP_VER%.exe /link /SUBSYSTEM:WINDOWS
 
-      - name: Upload HFMCT.exe as Build Artifact
+      - name: Upload Versioned Build Artifact (.zip)
         uses: actions/upload-artifact@v4
         with:
-          name: HFMCT-Windows-x64
-          path: HFMCT.exe
+          name: HFMCT-v${{ env.APP_VER }}-Windows-x64
+          path: HFMCT-v${{ env.APP_VER }}.exe
 
-      - name: Attach HFMCT.exe to GitHub Release (on version tags)
+      - name: Attach Versioned .exe to GitHub Release (on version tags)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: HFMCT.exe
+          files: HFMCT-v${{ env.APP_VER }}.exe
