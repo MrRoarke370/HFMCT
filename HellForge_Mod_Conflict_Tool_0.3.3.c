@@ -1,7 +1,7 @@
 /* ============================================================================
  * SECTION 100: HEADERS, WIN32 LIBRARIES & GLOBAL CONSTANTS
- * Configures Windows GUI/Shell/DWM APIs, application metadata, buffer limits,
- * and Win32 control identifiers for the HellForge Mod Conflict Tool.
+ * Configures Windows GUI/Shell/DWM APIs, application metadata, named buffer
+ * and array constants, and Win32 control identifiers for HFMCT.
  * ============================================================================ */
 #define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
@@ -15,7 +15,7 @@
 #include <stdint.h>
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.3.2"
+#define APP_VERSION "0.3.3"
 #endif
 
 #define ID_EDIT_PATH        101
@@ -31,9 +31,18 @@
 #define ID_TAB_COMPAT       204
 #define ID_TAB_FULL         205
 
+#define NUM_TABS            5
+#define NUM_CARDS           4
 #define MAX_ENTRIES         1024
 #define MAX_STR             256
+#define UI_TEXT_BUF         128
+#define HF_VER_LEN          64
+#define VER_STR_LEN         32
+#define HEX_HASH_BUF        17
+#define ZIP_LHDR_SIZE       30
+#define ZIP_CDHDR_SIZE      46
 #define LINE_BUF            4096
+#define PRINT_TMP_BUF       4096
 #define OUT_BUF_SIZE        131072
 #define TAB_BUF_SIZE        32768
 
@@ -51,7 +60,7 @@ typedef struct {
 
 typedef struct {
     char mod_source[MAX_STR];
-    char hf_target[64];
+    char hf_target[HF_VER_LEN];
     int has_manifest;
     int has_dll;
     int has_patch;
@@ -98,8 +107,8 @@ HFONT hMonoFont   = NULL;
 char output_buffer[OUT_BUF_SIZE];
 size_t output_len = 0;
 
-char tab_buffers[5][TAB_BUF_SIZE];
-size_t tab_lens[5] = {0, 0, 0, 0, 0};
+char tab_buffers[NUM_TABS][TAB_BUF_SIZE];
+size_t tab_lens[NUM_TABS] = {0};
 
 /* ============================================================================
  * SECTION 300: MULTI-TAB & FULL REPORT OUTPUT HELPERS
@@ -122,7 +131,7 @@ void append_to_buf(char *dst, size_t *cur_len, size_t max_cap, const char *src) 
 }
 
 void gui_print(const char *fmt, ...) {
-    char temp[4096];
+    char temp[PRINT_TMP_BUF];
     va_list args;
     va_start(args, fmt);
     vsnprintf(temp, sizeof(temp), fmt, args);
@@ -131,8 +140,8 @@ void gui_print(const char *fmt, ...) {
 }
 
 void tab_print(int tab_idx, const char *fmt, ...) {
-    if (tab_idx < 0 || tab_idx >= 5) return;
-    char temp[4096];
+    if (tab_idx < 0 || tab_idx >= NUM_TABS) return;
+    char temp[PRINT_TMP_BUF];
     va_list args;
     va_start(args, fmt);
     vsnprintf(temp, sizeof(temp), fmt, args);
@@ -141,10 +150,10 @@ void tab_print(int tab_idx, const char *fmt, ...) {
 }
 
 void switch_active_tab(HWND hwnd, int new_tab) {
-    if (new_tab < 0 || new_tab >= 5) return;
+    if (new_tab < 0 || new_tab >= NUM_TABS) return;
     active_tab = new_tab;
     if (hEditOutput) {
-        if (active_tab == 4) {
+        if (active_tab == (NUM_TABS - 1)) {
             SetWindowTextA(hEditOutput, *output_buffer ? output_buffer :
                            "Select your HellForge folder above and click 'Scan for Conflicts'.");
         } else {
@@ -152,7 +161,7 @@ void switch_active_tab(HWND hwnd, int new_tab) {
                            "Select your HellForge folder above and click 'Scan for Conflicts'.");
         }
     }
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < NUM_TABS; i++) {
         HWND hTab = GetDlgItem(hwnd, ID_TAB_OVERVIEW + i);
         if (hTab) InvalidateRect(hTab, NULL, FALSE);
     }
@@ -1785,16 +1794,16 @@ void paint_hellforge_backdrop(HWND hwnd, HDC hdc_screen) {
                                DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI");
     SetBkMode(hdc, TRANSPARENT);
 
-    /* Three-line HellForge Header */
+    /* Three-line HellForge 0.5.0 Header */
     HGDIOBJ oldF = SelectObject(hdc, hBrand);
     SetTextColor(hdc, RGB(232, 76, 61));
-    TextOutA(hdc, 20, 18, "HellForge", 9);
+    TextOutA(hdc, 20, 18, "HellForge 0.5.0", 15);
 
     SelectObject(hdc, hSub);
     SetTextColor(hdc, RGB(205, 210, 220));
     TextOutA(hdc, 20, 40, "Mod Conflict Tool", 17);
 
-    char ver_line[32];
+    char ver_line[VER_STR_LEN];
     snprintf(ver_line, sizeof(ver_line), "v%s", APP_VERSION);
     SetTextColor(hdc, RGB(130, 138, 150));
     TextOutA(hdc, 20, 57, ver_line, (int)strlen(ver_line));
@@ -1815,11 +1824,11 @@ void paint_hellforge_backdrop(HWND hwnd, HDC hdc_screen) {
     int cards_left = 206;
     int cards_w    = w - 14 - cards_left;
     int gap        = 10;
-    int card_w     = (cards_w - (gap * 3)) / 4;
+    int card_w     = (cards_w - (gap * (NUM_CARDS - 1))) / NUM_CARDS;
     if (card_w > 80) {
-        const char *titles[4] = { "ACTIVE MODS", "DUPLICATE IDS", "REAL OVERLAPS", "LOG WARNINGS" };
-        int vals[4] = { compat_count, dup_id_count, asset_overlap_count, runtime_warning_count };
-        COLORREF accents[4] = {
+        const char *titles[NUM_CARDS] = { "ACTIVE MODS", "DUPLICATE IDS", "REAL OVERLAPS", "LOG WARNINGS" };
+        int vals[NUM_CARDS] = { compat_count, dup_id_count, asset_overlap_count, runtime_warning_count };
+        COLORREF accents[NUM_CARDS] = {
             RGB(230, 234, 240),
             dup_id_count > 0 ? RGB(232, 76, 61) : RGB(46, 204, 113),
             asset_overlap_count > 0 ? RGB(243, 156, 18) : RGB(46, 204, 113),
@@ -1830,7 +1839,7 @@ void paint_hellforge_backdrop(HWND hwnd, HDC hdc_screen) {
                                  ANSI_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                  DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI");
 
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < NUM_CARDS; i++) {
             RECT rcCard = {
                 cards_left + i * (card_w + gap),
                 92,
@@ -1843,7 +1852,7 @@ void paint_hellforge_backdrop(HWND hwnd, HDC hdc_screen) {
             SetTextColor(hdc, RGB(145, 153, 168));
             TextOutA(hdc, rcCard.left + 12, rcCard.top + 8, titles[i], (int)strlen(titles[i]));
 
-            char num_str[32];
+            char num_str[VER_STR_LEN];
             if (!scan_completed) strcpy(num_str, "--");
             else snprintf(num_str, sizeof(num_str), "%d", vals[i]);
 
@@ -1895,7 +1904,7 @@ void draw_custom_button(DRAWITEMSTRUCT *dis) {
             DeleteObject(hBar);
         }
 
-        char text[128];
+        char text[UI_TEXT_BUF];
         GetWindowTextA(dis->hwndItem, text, sizeof(text));
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, fg);
@@ -1912,7 +1921,7 @@ void draw_custom_button(DRAWITEMSTRUCT *dis) {
 
     draw_panel_box(hdc, rc, bg, border);
 
-    char text[128];
+    char text[UI_TEXT_BUF];
     GetWindowTextA(dis->hwndItem, text, sizeof(text));
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, fg);
@@ -1937,40 +1946,40 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                                     DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas");
 
             /* Left Sidebar Tab Buttons (Borderless HellForge Rail) */
-            const char *tab_names[5] = {
+            const char *tab_names[NUM_TABS] = {
                 "01 OVERVIEW", "02 OVERLAPS", "03 LOAD ORDER", "04 COMPATIBILITY", "05 FULL REPORT"
             };
-            for (int i = 0; i < 5; i++) {
+            for (int i = 0; i < NUM_TABS; i++) {
                 HWND hTab = CreateWindowA("BUTTON", tab_names[i],
                     WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
                     1, 92 + i * 38, 190, 34, hwnd, (HMENU)(INT_PTR)(ID_TAB_OVERVIEW + i), NULL, NULL);
                 SendMessageA(hTab, WM_SETFONT, (WPARAM)hUiFont, TRUE);
             }
 
-            /* Top Path Input & Thin-Bordered Action Buttons */
+            /* Top Path Input & Thin-Bordered Action Buttons (12px inner margin inside rcTop) */
             hEditPath = CreateWindowExA(0, "EDIT", "D:\\HellForge\\mods",
                 WS_VISIBLE | WS_CHILD | ES_AUTOHSCROLL,
-                220, 42, 332, 24, hwnd, (HMENU)ID_EDIT_PATH, NULL, NULL);
+                220, 42, 326, 24, hwnd, (HMENU)ID_EDIT_PATH, NULL, NULL);
             SendMessageA(hEditPath, WM_SETFONT, (WPARAM)hUiFont, TRUE);
 
             HWND hBtnBrowse = CreateWindowA("BUTTON", "Browse...",
                 WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                562, 39, 82, 28, hwnd, (HMENU)ID_BTN_BROWSE, NULL, NULL);
+                556, 39, 82, 28, hwnd, (HMENU)ID_BTN_BROWSE, NULL, NULL);
             SendMessageA(hBtnBrowse, WM_SETFONT, (WPARAM)hUiFont, TRUE);
 
             HWND hBtnScan = CreateWindowA("BUTTON", "Scan for Conflicts",
                 WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                652, 39, 132, 28, hwnd, (HMENU)ID_BTN_SCAN, NULL, NULL);
+                646, 39, 132, 28, hwnd, (HMENU)ID_BTN_SCAN, NULL, NULL);
             SendMessageA(hBtnScan, WM_SETFONT, (WPARAM)hUiFont, TRUE);
 
             HWND hBtnCopy = CreateWindowA("BUTTON", "Copy",
                 WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                792, 39, 64, 28, hwnd, (HMENU)ID_BTN_COPY, NULL, NULL);
+                786, 39, 64, 28, hwnd, (HMENU)ID_BTN_COPY, NULL, NULL);
             SendMessageA(hBtnCopy, WM_SETFONT, (WPARAM)hUiFont, TRUE);
 
             HWND hBtnSave = CreateWindowA("BUTTON", "Save .txt",
                 WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                864, 39, 76, 28, hwnd, (HMENU)ID_BTN_SAVE, NULL, NULL);
+                858, 39, 76, 28, hwnd, (HMENU)ID_BTN_SAVE, NULL, NULL);
             SendMessageA(hBtnSave, WM_SETFONT, (WPARAM)hUiFont, TRUE);
 
             /* Dark Monospace Report Output Box */
@@ -2018,11 +2027,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             int w = LOWORD(lParam);
             int h = HIWORD(lParam);
             if (w > 520 && h > 260) {
-                MoveWindow(hEditPath, 220, 42, w - 618, 24, TRUE);
-                MoveWindow(GetDlgItem(hwnd, ID_BTN_BROWSE), w - 390, 39, 82, 28, TRUE);
-                MoveWindow(GetDlgItem(hwnd, ID_BTN_SCAN),   w - 300, 39, 132, 28, TRUE);
-                MoveWindow(GetDlgItem(hwnd, ID_BTN_COPY),   w - 160, 39, 64, 28, TRUE);
-                MoveWindow(GetDlgItem(hwnd, ID_BTN_SAVE),   w - 88,  39, 76, 28, TRUE);
+                MoveWindow(hEditPath, 220, 42, w - 632, 24, TRUE);
+                MoveWindow(GetDlgItem(hwnd, ID_BTN_BROWSE), w - 404, 39, 82, 28, TRUE);
+                MoveWindow(GetDlgItem(hwnd, ID_BTN_SCAN),   w - 314, 39, 132, 28, TRUE);
+                MoveWindow(GetDlgItem(hwnd, ID_BTN_COPY),   w - 174, 39, 64, 28, TRUE);
+                MoveWindow(GetDlgItem(hwnd, ID_BTN_SAVE),   w - 102, 39, 76, 28, TRUE);
                 MoveWindow(hEditOutput, 214, 172, w - 236, h - 194, TRUE);
 
                 InvalidateRect(hwnd, NULL, FALSE);
