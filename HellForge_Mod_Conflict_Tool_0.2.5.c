@@ -26,7 +26,7 @@
 #define OUT_BUF_SIZE 524288
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.2.4"
+#define APP_VERSION "0.2.5"
 #endif
 
 /* Control identifiers for the GUI window */
@@ -1339,6 +1339,8 @@ void run_conflict_scan(const char *selected_path) {
             raw_patch_only_mods++;
         }
     }
+    int other_mods = compat_count - id_count - raw_patch_only_mods;
+    if (other_mods < 0) other_mods = 0;
 
     gui_print("\n====================================================================\n");
     gui_print("  SCAN COMPLETE (PLAIN-ENGLISH RECAP)\n");
@@ -1346,6 +1348,9 @@ void run_conflict_scan(const char *selected_path) {
     gui_print("   * Scanned %d active mod(s) total:\n", compat_count);
     gui_print("       - %d mod(s) with a HellForge manifest (hellforge-mod.json)\n", id_count);
     gui_print("       - %d raw .patch_ mod(s) without a HellForge manifest\n", raw_patch_only_mods);
+    if (other_mods > 0) {
+        gui_print("       - %d script/data/other folder(s) without a manifest or .patch_ file\n", other_mods);
+    }
     gui_print("   * Inspected %d binary .patch_ game archive target(s) across those mods.\n", patch_count);
     if (conflict_count == 0) {
         gui_print("   * Result: 0 conflicts, duplicate IDs, or runtime errors were flagged.\n");
