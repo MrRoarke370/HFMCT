@@ -17,7 +17,6 @@
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "ntdll.lib")
 
 #define MAX_ENTRIES  16384
 #define MAX_STR      512
@@ -25,7 +24,7 @@
 #define OUT_BUF_SIZE 524288
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.2.7"
+#define APP_VERSION "0.2.8"
 #endif
 
 /* Control identifiers for the GUI window */
@@ -611,26 +610,193 @@ void parse_json_stream(FILE *f, const char *mod_source) {
 }
 
 /* ============================================================================
- * SECTION 800: NATIVE .ZIP CENTRAL DIRECTORY & IN-MEMORY JSON SCANNER
+ * SECTION 800: NATIVE .ZIP CENTRAL DIRECTORY & PURE-C IN-MEMORY JSON SCANNER
  * Reads the binary End-of-Central-Directory (0x06054b50) at the end of a .zip
  * archive, walks every Central Directory header (0x02014b50), and decompresses
- * hellforge-mod.json directly in memory via linked ntdll.lib (zero child
- * processes and zero dynamic GetProcAddress lookups).
+ * hellforge-mod.json directly in memory using a self-contained RFC-1951 Deflate
+ * decompressor (zero child processes, zero network APIs, zero ntdll imports).
  * ============================================================================ */
-NTSTATUS NTAPI RtlDecompressBuffer(
-    USHORT CompressionFormat,
-    PUCHAR UncompressedBuffer,
-    ULONG  UncompressedBufferSize,
-    PUCHAR CompressedBuffer,
-    ULONG  CompressedBufferSize,
-    PULONG FinalUncompressedSize
-);
+typedef struct {
+    const uint8_t *src;
+    size_t src_len;
+    size_t byte_pos;
+    uint32_t bit_buf;
+    int bit_cnt;
+} BitStream;
 
+typedef struct {
+    uint16_t counts;
+    uint16_t symbols;
+} HuffTree;
+
+uint32_t bs_read_bits(BitStream *bs, int n) {
+    while (bs->bit_cnt < n) {
+        if (bs->byte_pos >= bs->src_len) return 0;
+        bs->bit_buf |= ((uint32_t)*(bs->src + (bs->byte_pos++))) << bs->bit_cnt;
+        bs->bit_cnt += 8;
+    }
+    uint32_t val = bs->bit_buf & ((1U << n) - 1U);
+    bs->bit_buf >>= n;
+    bs->bit_cnt -= n;
+    return val;
+}
+
+void build_huff_tree(HuffTree *tree, const uint8_t *lengths, int num_syms) {
+    uint16_t offs = {0};
+    for (int i = 0; i < 16; i++) *(tree->counts + i) = 0;
+    for (int i = 0; i < num_syms; i++) {
+        uint8_t l = *(lengths + i);
+        if (l > 0 && l < 16) (*(tree->counts + l))++;
+    }
+    uint16_t sum = 0;
+    for (int i = 1; i < 16; i++) {
+        *(offs + i) = sum;
+        sum = (uint16_t)(sum + *(tree->counts + i));
+    }
+    for (int i = 0; i < num_syms; i++) {
+        uint8_t l = *(lengths + i);
+        if (l > 0 && l < 16) {
+            *(tree->symbols + (*(offs + l))++) = (uint16_t)i;
+        }
+    }
+}
+
+int decode_huff_sym(BitStream *bs, const HuffTree *tree) {
+    int code = 0, first = 0, index = 0;
+    for (int len = 1; len < 16; len++) {
+        code |= (int)bs_read_bits(bs, 1);
+        int count = *(tree->counts + len);
+        if (code - count < first) {
+            return *(tree->symbols + index + (code - first));
+        }
+        index += count;
+        first = (first + count) << 1;
+        code <<= 1;
+    }
+    return -1;
+}
+
+size_t inflate_raw_deflate(const uint8_t *comp, size_t comp_len, uint8_t *out, size_t out_cap) {
+    static const uint16_t len_base = {
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+        35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+    };
+    static const uint8_t len_extra = {
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+        3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+    };
+    static const uint16_t dist_base = {
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+        257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+    };
+    static const uint8_t dist_extra = {
+        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+        7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+    };
+    static const uint8_t cl_order = {
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
+    };
+
+    BitStream bs = { comp, comp_len, 0, 0, 0 };
+    size_t out_pos = 0;
+    int bfinal = 0;
+
+    while (!bfinal) {
+        bfinal = (int)bs_read_bits(&bs, 1);
+        int btype = (int)bs_read_bits(&bs, 2);
+
+        if (btype == 0) {
+            bs.bit_buf = 0;
+            bs.bit_cnt = 0;
+            if (bs.byte_pos + 4 > bs.src_len) return 0;
+            uint16_t len = (uint16_t)(*(bs.src + bs.byte_pos) | (*(bs.src + bs.byte_pos + 1) << 8));
+            bs.byte_pos += 4;
+            if (bs.byte_pos + len > bs.src_len || out_pos + len > out_cap) return 0;
+            memcpy(out + out_pos, bs.src + bs.byte_pos, len);
+            bs.byte_pos += len;
+            out_pos += len;
+        } else if (btype == 1 || btype == 2) {
+            uint8_t lit_lens = {0};
+            uint8_t dist_lens = {0};
+            int nlit = 288, ndist = 32;
+
+            if (btype == 1) {
+                for (int i = 0; i <= 143; i++) *(lit_lens + i) = 8;
+                for (int i = 144; i <= 255; i++) *(lit_lens + i) = 9;
+                for (int i = 256; i <= 279; i++) *(lit_lens + i) = 7;
+                for (int i = 280; i <= 287; i++) *(lit_lens + i) = 8;
+                for (int i = 0; i < 32; i++) *(dist_lens + i) = 5;
+            } else {
+                nlit = (int)bs_read_bits(&bs, 5) + 257;
+                ndist = (int)bs_read_bits(&bs, 5) + 1;
+                int nclen = (int)bs_read_bits(&bs, 4) + 4;
+                uint8_t cl_lens = {0};
+                for (int i = 0; i < nclen; i++) {
+                    *(cl_lens + *(cl_order + i)) = (uint8_t)bs_read_bits(&bs, 3);
+                }
+                HuffTree cl_tree;
+                build_huff_tree(&cl_tree, cl_lens, 19);
+
+                uint8_t all_lens = {0};
+                int idx = 0, total = nlit + ndist;
+                while (idx < total) {
+                    int sym = decode_huff_sym(&bs, &cl_tree);
+                    if (sym < 0) return 0;
+                    if (sym < 16) {
+                        *(all_lens + (idx++)) = (uint8_t)sym;
+                    } else if (sym == 16) {
+                        int rep = (int)bs_read_bits(&bs, 2) + 3;
+                        uint8_t prev = (idx > 0) ? *(all_lens + idx - 1) : 0;
+                        while (rep-- > 0 && idx < total) *(all_lens + (idx++)) = prev;
+                    } else if (sym == 17) {
+                        int rep = (int)bs_read_bits(&bs, 3) + 3;
+                        while (rep-- > 0 && idx < total) *(all_lens + (idx++)) = 0;
+                    } else if (sym == 18) {
+                        int rep = (int)bs_read_bits(&bs, 7) + 11;
+                        while (rep-- > 0 && idx < total) *(all_lens + (idx++)) = 0;
+                    }
+                }
+                memcpy(lit_lens, all_lens, (size_t)nlit);
+                memcpy(dist_lens, all_lens + nlit, (size_t)ndist);
+            }
+
+            HuffTree lit_tree, dist_tree;
+            build_huff_tree(&lit_tree, lit_lens, nlit);
+            build_huff_tree(&dist_tree, dist_lens, ndist);
+
+            for (;;) {
+                int sym = decode_huff_sym(&bs, &lit_tree);
+                if (sym < 0) return 0;
+                if (sym < 256) {
+                    if (out_pos >= out_cap) return 0;
+                    *(out + (out_pos++)) = (uint8_t)sym;
+                } else if (sym == 256) {
+                    break;
+                } else {
+                    int lidx = sym - 257;
+                    if (lidx < 0 || lidx >= 29) return 0;
+                    size_t length = *(len_base + lidx) + bs_read_bits(&bs, *(len_extra + lidx));
+                    int dsym = decode_huff_sym(&bs, &dist_tree);
+                    if (dsym < 0 || dsym >= 30) return 0;
+                    size_t dist = *(dist_base + dsym) + bs_read_bits(&bs, *(dist_extra + dsym));
+                    if (dist > out_pos || out_pos + length > out_cap) return 0;
+                    for (size_t k = 0; k < length; k++) {
+                        *(out + out_pos) = *(out + out_pos - dist);
+                        out_pos++;
+                    }
+                }
+            }
+        } else {
+            return 0;
+        }
+    }
+    return out_pos;
+}
 void parse_json_buffer(const char *json_text, size_t json_len, const char *mod_source) {
     if (!json_text || json_len == 0) return;
 
     char found_id[MAX_STR] = {0};
-    char found_hf[64] = {0};
+    char found_hf = {0};
     char line[LINE_BUF];
     size_t pos = 0;
 
@@ -672,7 +838,7 @@ void extract_and_parse_zip_manifest(FILE *f, uint32_t local_hdr_offset,
     int64_t saved_pos = _ftelli64(f);
     _fseeki64(f, (int64_t)local_hdr_offset, SEEK_SET);
 
-    uint8_t lhdr[30];
+    uint8_t lhdr;
     if (fread(lhdr, 1, 30, f) != 30 ||
         *(lhdr + 0) != 0x50 || *(lhdr + 1) != 0x4b ||
         *(lhdr + 2) != 0x03 || *(lhdr + 3) != 0x04) {
@@ -694,13 +860,12 @@ void extract_and_parse_zip_manifest(FILE *f, uint32_t local_hdr_offset,
         }
     } else if (method == 8) {
         uint8_t *cbuf = (uint8_t *)malloc(comp_size);
-        char *ubuf    = (char *)calloc(uncomp_size + 1, 1);
+        uint8_t *ubuf = (uint8_t *)calloc(uncomp_size + 1, 1);
         if (cbuf && ubuf) {
             if (fread(cbuf, 1, comp_size, f) == comp_size) {
-                ULONG final_size = 0;
-                if (RtlDecompressBuffer(0x0002, (PUCHAR)ubuf, uncomp_size,
-                                        cbuf, comp_size, &final_size) == 0) {
-                    parse_json_buffer(ubuf, final_size, zip_name);
+                size_t final_size = inflate_raw_deflate(cbuf, comp_size, ubuf, uncomp_size);
+                if (final_size > 0) {
+                    parse_json_buffer((const char *)ubuf, final_size, zip_name);
                 }
             }
         }
@@ -747,7 +912,7 @@ void scan_zip_archive(const char *zip_path, const char *zip_name) {
 
     _fseeki64(f, (int64_t)cd_offset, SEEK_SET);
     for (uint16_t i = 0; i < total_entries; i++) {
-        uint8_t hdr[46];
+        uint8_t hdr;
         if (fread(hdr, 1, 46, f) != 46) break;
         if (*(hdr + 0) != 0x50 || *(hdr + 1) != 0x4b ||
             *(hdr + 2) != 0x01 || *(hdr + 3) != 0x02) break;
