@@ -26,7 +26,7 @@
 #define OUT_BUF_SIZE 524288
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.2.5"
+#define APP_VERSION "0.2.6"
 #endif
 
 /* Control identifiers for the GUI window */
@@ -40,7 +40,8 @@
  * SECTION 200: DATA STRUCTURES & GLOBAL STATE
  * Stores discovered mod IDs, binary patch hashes, full source directory paths,
  * HellForge 0.5 compatibility metadata, active-mod whitelist entries, HD2SDK
- * archive ID labels, GUI window handles, and the scrollable UI output buffer.
+ * archive ID labels, categorized issue counters, GUI window handles, and the
+ * scrollable UI output buffer.
  * ============================================================================ */
 typedef struct {
     char key[MAX_STR];
@@ -77,6 +78,9 @@ Entry archive_names[MAX_ENTRIES];
 int archive_name_count = 0;
 
 char active_scan_dir[MAX_PATH] = {0};
+int dup_id_count = 0;
+int asset_overlap_count = 0;
+int runtime_warning_count = 0;
 int conflict_count = 0;
 
 HWND hEditPath   = NULL;
@@ -451,7 +455,7 @@ int is_mod_toggled_active(const char *mod_filename, const char *mod_id_opt) {
  * Records mod IDs, base 16-character archive hashes, source directory paths,
  * and file-type footprints (.dll, .lua, .json, .patch_) across unpacked folders
  * and .zip archives, flagging duplicate IDs with their exact folder locations
- * and counting true asset archive overlaps without counting normal manifest edits.
+ * and tracking categorized issue counts for the plain-English recap.
  * ============================================================================ */
 ModCompatInfo *get_or_add_compat(const char *mod_source) {
     for (int i = 0; i < compat_count; i++) {
@@ -502,6 +506,7 @@ void register_mod_id(const char *id, const char *mod_source) {
                       id,
                       (mod_ids + i)->source_dir, (mod_ids + i)->mod_source,
                       active_scan_dir, mod_source);
+            dup_id_count++;
             conflict_count++;
         }
     }
@@ -549,13 +554,15 @@ void register_patch_file(const char *filename, const char *mod_source) {
         }
     }
 
-    /* Count real asset archive overlaps (excluding normal Core Game Manifest sharing) */
     if (!is_core_manifest) {
         int prior_mods = 0;
         for (int i = 0; i < patch_count; i++) {
             if (_stricmp((patch_files + i)->key, base_hash) == 0) prior_mods++;
         }
-        if (prior_mods == 1) conflict_count++;
+        if (prior_mods == 1) {
+            asset_overlap_count++;
+            conflict_count++;
+        }
     }
 
     if (patch_count < MAX_ENTRIES) {
@@ -629,12 +636,115 @@ void parse_json_stream(FILE *f, const char *mod_source) {
 }
 
 /* ============================================================================
- * SECTION 800: NATIVE .ZIP CENTRAL DIRECTORY SCANNER
+ * SECTION 800: NATIVE .ZIP CENTRAL DIRECTORY & IN-MEMORY JSON SCANNER
  * Reads the binary End-of-Central-Directory (0x06054b50) at the end of a .zip
- * archive and walks every Central Directory header (0x02014b50) to inspect
- * hellforge-mod.json, .patch_ files, .dll plugins, and archive timestamps
- * without unpacking files to disk.
+ * archive, walks every Central Directory header (0x02014b50), and decompresses
+ * hellforge-mod.json directly in memory via Windows ntdll.dll (zero cmd.exe
+ * or tar.exe child processes) alongside .patch_ and .dll inspection.
  * ============================================================================ */
+typedef LONG (WINAPI *PFN_RtlDecompressBuffer)(
+    USHORT CompressionFormat,
+    PUCHAR UncompressedBuffer,
+    ULONG  UncompressedBufferSize,
+    PUCHAR CompressedBuffer,
+    ULONG  CompressedBufferSize,
+    PULONG FinalUncompressedSize
+);
+
+void parse_json_buffer(const char *json_text, size_t json_len, const char *mod_source) {
+    if (!json_text || json_len == 0) return;
+
+    char found_id[MAX_STR] = {0};
+    char found_hf[64] = {0};
+    char line[LINE_BUF];
+    size_t pos = 0;
+
+    while (pos < json_len) {
+        size_t lpos = 0;
+        while (pos < json_len && *(json_text + pos) != '\n' && lpos < LINE_BUF - 1) {
+            *(line + (lpos++)) = *(json_text + (pos++));
+        }
+        if (pos < json_len && *(json_text + pos) == '\n') pos++;
+        *(line + lpos) = '\0';
+
+        if (*found_id == '\0') extract_json_string_val(line, "\"id\"", found_id, sizeof(found_id));
+        if (*found_hf == '\0') extract_json_string_val(line, "\"hellforge\"", found_hf, sizeof(found_hf));
+        if (*found_hf == '\0') extract_json_string_val(line, "\"sdk\"", found_hf, sizeof(found_hf));
+        if (*found_hf == '\0') extract_json_string_val(line, "\"api\"", found_hf, sizeof(found_hf));
+    }
+
+    if (*found_id != '\0') {
+        register_mod_id(found_id, mod_source);
+    } else {
+        ModCompatInfo *info = get_or_add_compat(mod_source);
+        if (info) info->has_manifest = 1;
+    }
+
+    if (*found_hf != '\0') {
+        ModCompatInfo *info = get_or_add_compat(mod_source);
+        if (info) {
+            strncpy(info->hf_target, found_hf, sizeof(info->hf_target) - 1);
+            *(info->hf_target + sizeof(info->hf_target) - 1) = '\0';
+        }
+    }
+}
+
+void extract_and_parse_zip_manifest(FILE *f, uint32_t local_hdr_offset,
+                                    uint16_t method, uint32_t comp_size,
+                                    uint32_t uncomp_size, const char *zip_name) {
+    if (uncomp_size == 0 || uncomp_size > 262144 || comp_size > 262144) return;
+
+    int64_t saved_pos = _ftelli64(f);
+    _fseeki64(f, (int64_t)local_hdr_offset, SEEK_SET);
+
+    uint8_t lhdr[30];
+    if (fread(lhdr, 1, 30, f) != 30 ||
+        *(lhdr + 0) != 0x50 || *(lhdr + 1) != 0x4b ||
+        *(lhdr + 2) != 0x03 || *(lhdr + 3) != 0x04) {
+        _fseeki64(f, saved_pos, SEEK_SET);
+        return;
+    }
+
+    uint16_t lname_len  = *(uint16_t *)(lhdr + 26);
+    uint16_t lextra_len = *(uint16_t *)(lhdr + 28);
+    _fseeki64(f, (int64_t)(lname_len + lextra_len), SEEK_CUR);
+
+    if (method == 0) {
+        /* Stored (uncompressed) */
+        char *raw = (char *)calloc(uncomp_size + 1, 1);
+        if (raw) {
+            if (fread(raw, 1, uncomp_size, f) == uncomp_size) {
+                parse_json_buffer(raw, uncomp_size, zip_name);
+            }
+            free(raw);
+        }
+    } else if (method == 8) {
+        /* Deflate compressed - decompress natively via ntdll.dll RtlDecompressBuffer */
+        HMODULE hNtdll = GetModuleHandleA("ntdll.dll");
+        PFN_RtlDecompressBuffer pRtlDecompress = hNtdll
+            ? (PFN_RtlDecompressBuffer)GetProcAddress(hNtdll, "RtlDecompressBuffer")
+            : NULL;
+        if (pRtlDecompress) {
+            uint8_t *cbuf = (uint8_t *)malloc(comp_size);
+            char *ubuf    = (char *)calloc(uncomp_size + 1, 1);
+            if (cbuf && ubuf) {
+                if (fread(cbuf, 1, comp_size, f) == comp_size) {
+                    ULONG final_size = 0;
+                    /* 0x0002 = COMPRESSION_FORMAT_DEFLATE */
+                    if (pRtlDecompress(0x0002, (PUCHAR)ubuf, uncomp_size,
+                                       cbuf, comp_size, &final_size) == 0) {
+                        parse_json_buffer(ubuf, final_size, zip_name);
+                    }
+                }
+            }
+            if (cbuf) free(cbuf);
+            if (ubuf) free(ubuf);
+        }
+    }
+
+    _fseeki64(f, saved_pos, SEEK_SET);
+}
+
 void scan_zip_archive(const char *zip_path, const char *zip_name) {
     FILE *f = fopen(zip_path, "rb");
     if (!f) return;
@@ -676,11 +786,15 @@ void scan_zip_archive(const char *zip_path, const char *zip_name) {
         if (*(hdr + 0) != 0x50 || *(hdr + 1) != 0x4b ||
             *(hdr + 2) != 0x01 || *(hdr + 3) != 0x02) break;
 
+        uint16_t method      = *(uint16_t *)(hdr + 10);
         uint16_t dos_date    = *(uint16_t *)(hdr + 14);
         int entry_year       = ((dos_date >> 9) & 0x7F) + 1980;
+        uint32_t comp_size   = *(uint32_t *)(hdr + 20);
+        uint32_t uncomp_size = *(uint32_t *)(hdr + 24);
         uint16_t name_len    = *(uint16_t *)(hdr + 28);
         uint16_t extra_len   = *(uint16_t *)(hdr + 30);
         uint16_t comment_len = *(uint16_t *)(hdr + 32);
+        uint32_t local_off   = *(uint32_t *)(hdr + 42);
 
         char entry_name[MAX_PATH] = {0};
         uint16_t read_len = (name_len < MAX_PATH - 1) ? name_len : (MAX_PATH - 1);
@@ -692,13 +806,7 @@ void scan_zip_archive(const char *zip_path, const char *zip_name) {
 
         size_t elen = strlen(entry_name);
         if (elen >= 18 && _stricmp(entry_name + elen - 18, "hellforge-mod.json") == 0) {
-            char cmd[MAX_PATH * 2];
-            snprintf(cmd, sizeof(cmd), "tar -xOf \"%s\" \"%s\" 2>NUL", zip_path, entry_name);
-            FILE *pipe = _popen(cmd, "r");
-            if (pipe) {
-                parse_json_stream(pipe, zip_name);
-                _pclose(pipe);
-            }
+            extract_and_parse_zip_manifest(f, local_off, method, comp_size, uncomp_size, zip_name);
         } else if (strstr(entry_name, ".patch_") != NULL) {
             register_patch_file(entry_name, zip_name);
         }
@@ -998,6 +1106,7 @@ void analyze_load_order(const char *hellforge_root) {
         } else if (in_problems_array) {
             if (strstr(line, "\"id\"") || strstr(line, "\"reason\"") || strstr(line, "\"error\"")) {
                 gui_print("  [LOAD PROBLEM] %s", line);
+                runtime_warning_count++;
                 conflict_count++;
             }
         }
@@ -1007,6 +1116,7 @@ void analyze_load_order(const char *hellforge_root) {
     if (has_bundled_vp && has_megapack_vp) {
         gui_print("  [PACK OVERLAP] Both bundled 'vanilla-plus' and a Vanilla Plus Megapack are active.\n"
                   "                 Disable the bundled 'vanilla-plus' mod to avoid duplicate stat/feature conflicts.\n");
+        runtime_warning_count++;
         conflict_count++;
     }
 
@@ -1224,16 +1334,19 @@ void copy_results_to_clipboard(HWND hwnd) {
  * archive hash labels from HD2SDK-CommunityEdition, skips inactive mods and
  * dot-prefixed cache folders like '.unpacked', scans active folders and .zip
  * files, checks the newest session's modloader.log and result.json, evaluates
- * HellForge 0.5 compatibility, and prints a plain-English closing breakdown.
+ * HellForge 0.5 compatibility, and prints an itemized plain-English recap.
  * ============================================================================ */
 void run_conflict_scan(const char *selected_path) {
-    id_count         = 0;
-    patch_count      = 0;
-    compat_count     = 0;
-    conflict_count   = 0;
-    output_len       = 0;
-    *output_buffer   = '\0';
-    *active_scan_dir = '\0';
+    id_count              = 0;
+    patch_count           = 0;
+    compat_count          = 0;
+    dup_id_count          = 0;
+    asset_overlap_count   = 0;
+    runtime_warning_count = 0;
+    conflict_count        = 0;
+    output_len            = 0;
+    *output_buffer        = '\0';
+    *active_scan_dir      = '\0';
 
     if (!selected_path || *selected_path == '\0') {
         SetWindowTextA(hEditOutput, "Please select a folder first using the Browse button.");
@@ -1352,11 +1465,49 @@ void run_conflict_scan(const char *selected_path) {
         gui_print("       - %d script/data/other folder(s) without a manifest or .patch_ file\n", other_mods);
     }
     gui_print("   * Inspected %d binary .patch_ game archive target(s) across those mods.\n", patch_count);
+
     if (conflict_count == 0) {
         gui_print("   * Result: 0 conflicts, duplicate IDs, or runtime errors were flagged.\n");
     } else {
-        gui_print("   * Result: %d issue(s) flagged (duplicate mod IDs, direct asset archive\n", conflict_count);
-        gui_print("     overlaps, or runtime/load warnings - see details in sections above).\n");
+        gui_print("   * Result: %d issue(s) flagged:\n", conflict_count);
+        gui_print("       - %d duplicate mod ID(s)\n", dup_id_count);
+        gui_print("       - %d direct asset archive overlap(s)", asset_overlap_count);
+        if (asset_overlap_count > 0) {
+            gui_print(":\n");
+            char *listed = (char *)calloc((size_t)MAX_ENTRIES, MAX_STR);
+            int listed_cnt = 0;
+            if (listed) {
+                for (int i = 0; i < patch_count; i++) {
+                    const char *h = (patch_files + i)->key;
+                    if (_stricmp(h, "9ba626afa44a3aa3") == 0) continue;
+                    int seen = 0;
+                    for (int u = 0; u < listed_cnt; u++) {
+                        if (_stricmp(listed + (u * MAX_STR), h) == 0) { seen = 1; break; }
+                    }
+                    if (seen) continue;
+                    int hits = 0;
+                    for (int j = 0; j < patch_count; j++) {
+                        if (_stricmp((patch_files + j)->key, h) == 0) hits++;
+                    }
+                    if (hits >= 2 && listed_cnt < MAX_ENTRIES) {
+                        strncpy(listed + (listed_cnt * MAX_STR), h, MAX_STR - 1);
+                        *(listed + (listed_cnt * MAX_STR) + MAX_STR - 1) = '\0';
+                        listed_cnt++;
+                        const char *lbl = lookup_archive_label(h);
+                        if (lbl) {
+                            gui_print("           * Archive '%s' [%s] (%d mods)\n", h, lbl, hits);
+                        } else {
+                            gui_print("           * Archive '%s' (%d mods)\n", h, hits);
+                        }
+                    }
+                }
+                free(listed);
+            }
+        } else {
+            gui_print("\n");
+        }
+        gui_print("       - %d runtime/load warning(s) (see Section 2 & logs above for full paths)\n",
+                  runtime_warning_count);
     }
 
     SetWindowTextA(hEditOutput, output_buffer);
