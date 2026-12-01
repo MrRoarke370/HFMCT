@@ -1,57 +1,47 @@
 /* ============================================================================
- * SECTION 100: HEADERS, LIBRARIES & UI CONTROL IDs
- * Includes Windows GUI, Common Controls, DWM Dark Title Bar, and Shell APIs
- * alongside standard C libraries for pure offline binary ZIP parsing, active
- * mod filtering, built-in HD2SDK archive hash lookup, and HellForge dark UI.
+ * SECTION 100: HEADERS, WIN32 LIBRARIES & GLOBAL CONSTANTS
+ * Configures Windows GUI/Shell/DWM APIs, application metadata, buffer limits,
+ * and Win32 control identifiers for the HellForge Mod Conflict Tool.
  * ============================================================================ */
 #define _CRT_SECURE_NO_WARNINGS
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shlobj.h>
+#include <commdlg.h>
 #include <dwmapi.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <stdint.h>
-#include <stdarg.h>
 #include <string.h>
-
-#pragma comment(lib, "user32.lib")
-#pragma comment(lib, "gdi32.lib")
-#pragma comment(lib, "shell32.lib")
-#pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "dwmapi.lib")
-
-#define MAX_ENTRIES  16384
-#define MAX_STR      512
-#define LINE_BUF     2048
-#define OUT_BUF_SIZE 524288
-#define TAB_BUF_SIZE 131072
-#define MATRIX_COLS  96
+#include <stdint.h>
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.3.0"
+#define APP_VERSION "0.3.1"
 #endif
 
-/* Control & Timer identifiers for the HellForge-themed GUI */
-#define ID_EDIT_PATH      101
-#define ID_BTN_BROWSE     102
-#define ID_BTN_SCAN       103
-#define ID_BTN_COPY       104
-#define ID_BTN_SAVE       105
-#define ID_EDIT_OUTPUT    106
-#define ID_TAB_OVERVIEW   201
-#define ID_TAB_OVERLAPS   202
-#define ID_TAB_LOADORDER  203
-#define ID_TAB_COMPAT     204
-#define ID_TAB_FULL       205
-#define ID_BTN_MATRIX     206
-#define ID_TIMER_MATRIX   301
+#define ID_EDIT_PATH        101
+#define ID_BTN_BROWSE       102
+#define ID_BTN_SCAN         103
+#define ID_EDIT_OUTPUT      104
+#define ID_BTN_COPY         105
+#define ID_BTN_SAVE         106
+
+#define ID_TAB_OVERVIEW     201
+#define ID_TAB_OVERLAPS     202
+#define ID_TAB_LOADORDER    203
+#define ID_TAB_COMPAT       204
+#define ID_TAB_FULL         205
+
+#define MAX_ENTRIES         1024
+#define MAX_STR             256
+#define LINE_BUF            4096
+#define OUT_BUF_SIZE        131072
+#define TAB_BUF_SIZE        32768
 
 /* ============================================================================
  * SECTION 200: DATA STRUCTURES, GLOBAL STATE & DARK THEME BUFFERS
  * Stores discovered mod IDs, binary patch hashes, full source directory paths,
  * HellForge 0.5 compatibility metadata, active-mod whitelist entries, HD2SDK
- * archive ID labels, per-tab output buffers, Matrix rain column state, and
- * Win32 GDI handles.
+ * archive ID labels, per-tab output buffers, and Win32 GDI handles.
  * ============================================================================ */
 typedef struct {
     char key[MAX_STR];
@@ -96,10 +86,6 @@ int scan_completed = 0;
 
 /* Tabbed UI state (0=Overview, 1=Overlaps, 2=LoadOrder, 3=Compat, 4=FullReport) */
 int active_tab = 0;
-int matrix_enabled = 1;
-int matrix_drops[MATRIX_COLS];
-int matrix_speeds[MATRIX_COLS];
-int matrix_initialized = 0;
 
 HWND hEditPath    = NULL;
 HWND hEditOutput  = NULL;
@@ -1732,10 +1718,10 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
 }
 
 /* ============================================================================
- * SECTION 1400: HELLFORGE DARK UI, RED MATRIX RAIN & OWNER-DRAW WINDOW PROC
- * Renders the animated crimson Matrix digital-rain backdrop (with 1-click
- * ON/OFF toggle), HellForge obsidian/slate cards, color-coded diagnostic stat
- * tiles, custom owner-drawn crimson/slate buttons, and DWM dark title bar.
+ * SECTION 1400: HELLFORGE NATIVE DARK UI & OWNER-DRAW WINDOW PROC
+ * Renders the HellForge obsidian/slate panels, three-line sidebar header,
+ * color-coded diagnostic metric cards, borderless HellForge-style left
+ * navigation items, thin-bordered action buttons, and DWM dark title bar.
  * ============================================================================ */
 void browse_for_folder(HWND hwnd) {
     BROWSEINFOA bi = {0};
@@ -1753,12 +1739,12 @@ void browse_for_folder(HWND hwnd) {
     }
 }
 
-void draw_round_box(HDC hdc, RECT rc, COLORREF fill_col, COLORREF border_col) {
+void draw_panel_box(HDC hdc, RECT rc, COLORREF fill_col, COLORREF border_col) {
     HBRUSH hFill = CreateSolidBrush(fill_col);
     HPEN hPen    = CreatePen(PS_SOLID, 1, border_col);
     HGDIOBJ oldB = SelectObject(hdc, hFill);
     HGDIOBJ oldP = SelectObject(hdc, hPen);
-    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
+    Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
     SelectObject(hdc, oldB);
     SelectObject(hdc, oldP);
     DeleteObject(hFill);
@@ -1772,83 +1758,56 @@ void paint_hellforge_backdrop(HWND hwnd, HDC hdc_screen) {
     int h = rc.bottom - rc.top;
     if (w <= 0 || h <= 0) return;
 
-    if (!matrix_initialized) {
-        for (int i = 0; i < MATRIX_COLS; i++) {
-            matrix_drops[i]  = (i * 37) % 900;
-            matrix_speeds[i] = 4 + (i % 5) * 2;
-        }
-        matrix_initialized = 1;
-    }
-
     HDC hdc = CreateCompatibleDC(hdc_screen);
     HBITMAP hBmp = CreateCompatibleBitmap(hdc_screen, w, h);
     HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
 
     /* 1. Deep Obsidian Base Canvas */
-    HBRUSH hBase = CreateSolidBrush(RGB(10, 11, 14));
+    HBRUSH hBase = CreateSolidBrush(RGB(12, 13, 16));
     FillRect(hdc, &rc, hBase);
     DeleteObject(hBase);
 
-    /* 2. Crimson Matrix Digital Rain Characters */
-    if (matrix_enabled) {
-        static const char glyphs[30] = "0123456789ABCDEF#@$%&*+=<>?/";
-        HFONT hMatFont = CreateFontA(13, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                                     ANSI_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                     DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas");
-        HGDIOBJ oldF = SelectObject(hdc, hMatFont);
-        SetBkMode(hdc, TRANSPARENT);
+    /* 2. Left HellForge Navigation Sidebar Panel */
+    RECT rcSide = { 0, 0, 192, h };
+    draw_panel_box(hdc, rcSide, RGB(18, 20, 25), RGB(34, 38, 46));
 
-        int col_step = 18;
-        int max_c = (w / col_step) + 1;
-        if (max_c > MATRIX_COLS) max_c = MATRIX_COLS;
-
-        for (int c = 0; c < max_c; c++) {
-            int x = c * col_step + 4;
-            int head_y = matrix_drops[c] % (h + 240);
-            for (int t = 0; t < 14; t++) {
-                int y = head_y - (t * 15);
-                if (y < -15 || y > h) continue;
-                int shade = 165 - (t * 11);
-                if (shade < 28) shade = 28;
-                SetTextColor(hdc, (t == 0) ? RGB(232, 76, 61) : RGB(shade, 14, 18));
-                char ch = glyphs[(c * 7 + t * 3 + (head_y / 15)) % 28];
-                TextOutA(hdc, x, y, &ch, 1);
-            }
-        }
-        SelectObject(hdc, oldF);
-        DeleteObject(hMatFont);
-    }
-
-    /* 3. Left HellForge Navigation Sidebar Panel */
-    RECT rcSide = { 12, 12, 186, h - 12 };
-    draw_round_box(hdc, rcSide, RGB(18, 20, 25), RGB(44, 49, 58));
-
-    HFONT hBrand = CreateFontA(18, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+    HFONT hBrand = CreateFontA(19, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                                ANSI_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI");
-    HFONT hSub   = CreateFontA(12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+    HFONT hSub   = CreateFontA(13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                ANSI_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI");
     SetBkMode(hdc, TRANSPARENT);
 
+    /* Three-line HellForge Header */
     HGDIOBJ oldF = SelectObject(hdc, hBrand);
     SetTextColor(hdc, RGB(232, 76, 61));
-    TextOutA(hdc, 26, 24, "HELLFORGE", 9);
+    TextOutA(hdc, 20, 18, "HellForge", 9);
 
     SelectObject(hdc, hSub);
-    SetTextColor(hdc, RGB(145, 153, 168));
-    TextOutA(hdc, 26, 45, "Conflict Tool v" APP_VERSION, 15 + (int)strlen(APP_VERSION));
-    TextOutA(hdc, 26, h - 72, "100% Offline Engine", 19);
+    SetTextColor(hdc, RGB(205, 210, 220));
+    TextOutA(hdc, 20, 40, "Mod Conflict Tool", 17);
 
-    /* 4. Top Path Control Card */
-    RECT rcTop = { 198, 12, w - 12, 82 };
-    draw_round_box(hdc, rcTop, RGB(18, 20, 25), RGB(44, 49, 58));
-    SetTextColor(hdc, RGB(185, 192, 204));
-    TextOutA(hdc, 212, 20, "HELLFORGE FOLDER (ROOT OR \\MODS SUBFOLDER)", 43);
+    char ver_line[32];
+    snprintf(ver_line, sizeof(ver_line), "v%s", APP_VERSION);
+    SetTextColor(hdc, RGB(130, 138, 150));
+    TextOutA(hdc, 20, 57, ver_line, (int)strlen(ver_line));
 
-    /* 5. Four Diagnostic Metric Cards */
-    int cards_left = 198;
-    int cards_w    = w - 12 - cards_left;
+    /* Bottom Sidebar Status Footer (HellForge style) */
+    SetTextColor(hdc, RGB(130, 138, 150));
+    TextOutA(hdc, 20, h - 46, "ENGINE", 6);
+    SetTextColor(hdc, RGB(210, 215, 224));
+    TextOutA(hdc, 20, h - 28, "100% Offline", 12);
+
+    /* 3. Top Path Control Card */
+    RECT rcTop = { 206, 12, w - 14, 82 };
+    draw_panel_box(hdc, rcTop, RGB(18, 20, 25), RGB(38, 42, 50));
+    SetTextColor(hdc, RGB(165, 173, 188));
+    TextOutA(hdc, 220, 20, "HELLFORGE FOLDER (ROOT OR \\MODS SUBFOLDER)", 43);
+
+    /* 4. Four Diagnostic Metric Cards */
+    int cards_left = 206;
+    int cards_w    = w - 14 - cards_left;
     int gap        = 10;
     int card_w     = (cards_w - (gap * 3)) / 4;
     if (card_w > 80) {
@@ -1872,7 +1831,7 @@ void paint_hellforge_backdrop(HWND hwnd, HDC hdc_screen) {
                 cards_left + i * (card_w + gap) + card_w,
                 154
             };
-            draw_round_box(hdc, rcCard, RGB(20, 23, 29), RGB(44, 49, 58));
+            draw_panel_box(hdc, rcCard, RGB(18, 20, 25), RGB(38, 42, 50));
 
             SelectObject(hdc, hSub);
             SetTextColor(hdc, RGB(145, 153, 168));
@@ -1884,14 +1843,14 @@ void paint_hellforge_backdrop(HWND hwnd, HDC hdc_screen) {
 
             SelectObject(hdc, hNum);
             SetTextColor(hdc, scan_completed ? accents[i] : RGB(130, 138, 150));
-            TextOutA(hdc, rcCard.left + 12, rcCard.top + 25, num_str, (int)strlen(num_str));
+            TextOutA(hdc, rcCard.left + 12, rcCard.top + 26, num_str, (int)strlen(num_str));
         }
         DeleteObject(hNum);
     }
 
-    /* 6. Output Frame Border */
-    RECT rcOutFrame = { 198, 164, w - 12, h - 12 };
-    draw_round_box(hdc, rcOutFrame, RGB(16, 18, 23), RGB(44, 49, 58));
+    /* 5. Output Frame Border */
+    RECT rcOutFrame = { 206, 164, w - 14, h - 14 };
+    draw_panel_box(hdc, rcOutFrame, RGB(16, 18, 23), RGB(38, 42, 50));
 
     SelectObject(hdc, oldF);
     DeleteObject(hBrand);
@@ -1913,44 +1872,45 @@ void draw_custom_button(DRAWITEMSTRUCT *dis) {
     int is_active_tab = (is_tab && tab_idx == active_tab);
     int is_primary = (id == ID_BTN_SCAN);
 
-    COLORREF bg = RGB(28, 32, 40);
-    COLORREF border = RGB(56, 62, 74);
-    COLORREF fg = RGB(220, 225, 234);
+    if (is_tab) {
+        /* Borderless HellForge Sidebar Menu Item */
+        COLORREF bg = is_active_tab ? RGB(30, 24, 27)
+                    : (pressed      ? RGB(26, 29, 36) : RGB(18, 20, 25));
+        COLORREF fg = is_active_tab ? RGB(255, 255, 255) : RGB(165, 173, 188);
 
-    if (is_primary) {
-        bg = pressed ? RGB(185, 52, 40) : RGB(232, 76, 61);
-        border = RGB(245, 105, 92);
-        fg = RGB(255, 255, 255);
-    } else if (is_active_tab) {
-        bg = RGB(42, 22, 24);
-        border = RGB(232, 76, 61);
-        fg = RGB(255, 255, 255);
-    } else if (is_tab) {
-        bg = pressed ? RGB(30, 34, 42) : RGB(22, 25, 31);
-        border = RGB(38, 42, 50);
-        fg = RGB(165, 173, 188);
-    } else if (pressed) {
-        bg = RGB(38, 43, 53);
+        HBRUSH hFill = CreateSolidBrush(bg);
+        FillRect(hdc, &rc, hFill);
+        DeleteObject(hFill);
+
+        if (is_active_tab) {
+            RECT bar = { rc.left, rc.top + 4, rc.left + 3, rc.bottom - 4 };
+            HBRUSH hBar = CreateSolidBrush(RGB(232, 76, 61));
+            FillRect(hdc, &bar, hBar);
+            DeleteObject(hBar);
+        }
+
+        char text[128];
+        GetWindowTextA(dis->hwndItem, text, sizeof(text));
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, fg);
+        rc.left += 20;
+        DrawTextA(hdc, text, -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        return;
     }
 
-    draw_round_box(hdc, rc, bg, border);
+    /* Action Buttons: Simple 1px Border Matching HellForge Lower Buttons */
+    COLORREF bg     = is_primary ? (pressed ? RGB(185, 52, 40) : RGB(232, 76, 61))
+                                 : (pressed ? RGB(34, 38, 47)  : RGB(22, 25, 31));
+    COLORREF border = is_primary ? RGB(245, 105, 92) : RGB(62, 68, 82);
+    COLORREF fg     = is_primary ? RGB(255, 255, 255) : RGB(225, 230, 238);
 
-    if (is_active_tab) {
-        RECT bar = { rc.left + 2, rc.top + 5, rc.left + 6, rc.bottom - 5 };
-        HBRUSH hBar = CreateSolidBrush(RGB(232, 76, 61));
-        FillRect(hdc, &bar, hBar);
-        DeleteObject(hBar);
-    }
+    draw_panel_box(hdc, rc, bg, border);
 
     char text[128];
     GetWindowTextA(dis->hwndItem, text, sizeof(text));
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, fg);
-
-    UINT fmt = is_tab ? (DT_LEFT | DT_VCENTER | DT_SINGLELINE)
-                      : (DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    if (is_tab) rc.left += 14;
-    DrawTextA(hdc, text, -1, &rc, fmt);
+    DrawTextA(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
@@ -1959,8 +1919,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             BOOL dark = TRUE;
             DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
 
-            hBrBgDark = CreateSolidBrush(RGB(10, 11, 14));
-            hBrCard   = CreateSolidBrush(RGB(20, 23, 29));
+            hBrBgDark = CreateSolidBrush(RGB(12, 13, 16));
+            hBrCard   = CreateSolidBrush(RGB(26, 30, 38));
             hBrEdit   = CreateSolidBrush(RGB(16, 18, 23));
 
             hUiFont   = CreateFontA(15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
@@ -1970,26 +1930,21 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                                     ANSI_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                     DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas");
 
-            /* Left Sidebar Tab Buttons */
+            /* Left Sidebar Tab Buttons (Borderless HellForge Rail) */
             const char *tab_names[5] = {
                 "01 OVERVIEW", "02 OVERLAPS", "03 LOAD ORDER", "04 COMPATIBILITY", "05 FULL REPORT"
             };
             for (int i = 0; i < 5; i++) {
                 HWND hTab = CreateWindowA("BUTTON", tab_names[i],
                     WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                    22, 76 + i * 38, 154, 32, hwnd, (HMENU)(INT_PTR)(ID_TAB_OVERVIEW + i), NULL, NULL);
+                    1, 92 + i * 38, 190, 34, hwnd, (HMENU)(INT_PTR)(ID_TAB_OVERVIEW + i), NULL, NULL);
                 SendMessageA(hTab, WM_SETFONT, (WPARAM)hUiFont, TRUE);
             }
 
-            HWND hBtnMatrix = CreateWindowA("BUTTON", "Matrix Rain: ON",
-                WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                22, 465, 154, 28, hwnd, (HMENU)ID_BTN_MATRIX, NULL, NULL);
-            SendMessageA(hBtnMatrix, WM_SETFONT, (WPARAM)hUiFont, TRUE);
-
-            /* Top Path Input & Action Buttons */
+            /* Top Path Input & Thin-Bordered Action Buttons */
             hEditPath = CreateWindowExA(0, "EDIT", "D:\\HellForge\\mods",
                 WS_VISIBLE | WS_CHILD | ES_AUTOHSCROLL,
-                212, 42, 340, 24, hwnd, (HMENU)ID_EDIT_PATH, NULL, NULL);
+                220, 42, 332, 24, hwnd, (HMENU)ID_EDIT_PATH, NULL, NULL);
             SendMessageA(hEditPath, WM_SETFONT, (WPARAM)hUiFont, TRUE);
 
             HWND hBtnBrowse = CreateWindowA("BUTTON", "Browse...",
@@ -2018,22 +1973,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 "Use the left navigation rail to switch between Overview, Overlaps, Load Order, Compatibility, and Full Report.",
                 WS_VISIBLE | WS_CHILD | WS_VSCROLL | WS_HSCROLL |
                 ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_READONLY,
-                206, 172, 734, 355, hwnd, (HMENU)ID_EDIT_OUTPUT, NULL, NULL);
+                214, 172, 724, 355, hwnd, (HMENU)ID_EDIT_OUTPUT, NULL, NULL);
             SendMessageA(hEditOutput, WM_SETFONT, (WPARAM)(hMonoFont ? hMonoFont : hUiFont), TRUE);
             SendMessageA(hEditOutput, EM_SETLIMITTEXT, (WPARAM)OUT_BUF_SIZE, 0);
 
-            SetTimer(hwnd, ID_TIMER_MATRIX, 65, NULL);
-            return 0;
-        }
-
-        case WM_TIMER: {
-            if (wParam == ID_TIMER_MATRIX && matrix_enabled) {
-                for (int i = 0; i < MATRIX_COLS; i++) {
-                    matrix_drops[i] += matrix_speeds[i];
-                    if (matrix_drops[i] > 1400) matrix_drops[i] = 0;
-                }
-                InvalidateRect(hwnd, NULL, FALSE);
-            }
             return 0;
         }
 
@@ -2058,7 +2001,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             HWND hCtrl  = (HWND)lParam;
             SetTextColor(hdcCtrl, RGB(230, 234, 240));
             if (hCtrl == hEditPath) {
-                SetBkColor(hdcCtrl, RGB(28, 32, 40));
+                SetBkColor(hdcCtrl, RGB(26, 30, 38));
                 return (LRESULT)hBrCard;
             }
             SetBkColor(hdcCtrl, RGB(16, 18, 23));
@@ -2069,13 +2012,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             int w = LOWORD(lParam);
             int h = HIWORD(lParam);
             if (w > 520 && h > 260) {
-                MoveWindow(hEditPath, 212, 42, w - 610, 24, TRUE);
-                MoveWindow(GetDlgItem(hwnd, ID_BTN_BROWSE), w - 388, 39, 82, 28, TRUE);
-                MoveWindow(GetDlgItem(hwnd, ID_BTN_SCAN),   w - 298, 39, 132, 28, TRUE);
-                MoveWindow(GetDlgItem(hwnd, ID_BTN_COPY),   w - 158, 39, 64, 28, TRUE);
-                MoveWindow(GetDlgItem(hwnd, ID_BTN_SAVE),   w - 86,  39, 76, 28, TRUE);
-                MoveWindow(GetDlgItem(hwnd, ID_BTN_MATRIX), 22, h - 50, 154, 28, TRUE);
-                MoveWindow(hEditOutput, 206, 172, w - 226, h - 192, TRUE);
+                MoveWindow(hEditPath, 220, 42, w - 618, 24, TRUE);
+                MoveWindow(GetDlgItem(hwnd, ID_BTN_BROWSE), w - 390, 39, 82, 28, TRUE);
+                MoveWindow(GetDlgItem(hwnd, ID_BTN_SCAN),   w - 300, 39, 132, 28, TRUE);
+                MoveWindow(GetDlgItem(hwnd, ID_BTN_COPY),   w - 160, 39, 64, 28, TRUE);
+                MoveWindow(GetDlgItem(hwnd, ID_BTN_SAVE),   w - 88,  39, 76, 28, TRUE);
+                MoveWindow(hEditOutput, 214, 172, w - 236, h - 194, TRUE);
             }
             return 0;
         }
@@ -2094,17 +2036,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 save_report_to_file(hwnd);
             } else if (wmId >= ID_TAB_OVERVIEW && wmId <= ID_TAB_FULL) {
                 switch_active_tab(hwnd, wmId - ID_TAB_OVERVIEW);
-            } else if (wmId == ID_BTN_MATRIX) {
-                matrix_enabled = !matrix_enabled;
-                SetWindowTextA(GetDlgItem(hwnd, ID_BTN_MATRIX),
-                               matrix_enabled ? "Matrix Rain: ON" : "Matrix Rain: OFF");
-                InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
         }
 
         case WM_DESTROY:
-            KillTimer(hwnd, ID_TIMER_MATRIX);
             if (hBrBgDark) DeleteObject(hBrBgDark);
             if (hBrCard)   DeleteObject(hBrCard);
             if (hBrEdit)   DeleteObject(hBrEdit);
@@ -2117,43 +2053,43 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 }
 
 /* ============================================================================
- * SECTION 1500: WINMAIN APPLICATION ENTRY POINT
- * Initializes COM for the Windows folder picker dialog, registers the main
- * window class, injects APP_VERSION into the window title bar, and runs the
- * standard Win32 message loop.
+ * SECTION 1500: APPLICATION ENTRY POINT (WINMAIN)
+ * Initializes COM for the native Windows folder picker, registers the main
+ * HellForge Dark UI window class with WS_CLIPCHILDREN, and runs the message loop.
  * ============================================================================ */
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
     (void)hPrevInstance;
     (void)lpCmdLine;
 
-    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 
-    const char CLASS_NAME[] = "HellForgeConflictScannerClass";
+    const char CLASS_NAME[] = "HellForgeModConflictToolClass";
     WNDCLASSA wc = {0};
     wc.lpfnWndProc   = WindowProc;
     wc.hInstance     = hInstance;
     wc.lpszClassName = CLASS_NAME;
-    wc.hCursor       = LoadCursorA(NULL, IDC_ARROW);
-
+    wc.hbrBackground = NULL;
+    wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+    wc.hIcon         = LoadIcon(NULL, IDI_APPLICATION);
     RegisterClassA(&wc);
 
-    char window_title[128];
-    snprintf(window_title, sizeof(window_title),
-             "HellForge Mod Conflict Tool v%s", APP_VERSION);
-
     HWND hwnd = CreateWindowExA(
-        0, CLASS_NAME, window_title,
-        WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, 960, 560,
+        0, CLASS_NAME, "HellForge Mod Conflict Tool v" APP_VERSION,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        CW_USEDEFAULT, CW_USEDEFAULT, 980, 620,
         NULL, NULL, hInstance, NULL
     );
 
-    if (!hwnd) return 0;
+    if (!hwnd) {
+        CoUninitialize();
+        return 0;
+    }
 
     ShowWindow(hwnd, nCmdShow);
+    UpdateWindow(hwnd);
 
-    MSG msg = {0};
-    while (GetMessageA(&msg, NULL, 0, 0)) {
+    MSG msg;
+    while (GetMessageA(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
