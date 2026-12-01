@@ -1,21 +1,50 @@
 /* ============================================================================
- * SECTION 100: HEADERS, WIN32 LIBRARIES & GLOBAL CONSTANTS
- * Configures Windows GUI/Shell/DWM APIs, application metadata, named buffer
- * and array constants, and Win32 control identifiers for HFMCT.
+ * SECTION 100: CROSS-PLATFORM HEADERS, LIBRARIES & GLOBAL CONSTANTS
+ * Configures Windows Win32/DWM APIs or Linux GTK3/POSIX APIs, application
+ * metadata (v0.4.0), buffer constants, and control identifiers for HFMCT.
  * ============================================================================ */
-#define _CRT_SECURE_NO_WARNINGS
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <shlobj.h>
-#include <commdlg.h>
-#include <dwmapi.h>
+#ifdef _WIN32
+  #define _CRT_SECURE_NO_WARNINGS
+  #define WIN32_LEAN_AND_MEAN
+  #include <windows.h>
+  #include <shlobj.h>
+  #include <commdlg.h>
+  #include <dwmapi.h>
+  #define PATH_SEP '\\'
+  #define PATH_SEP_STR "\\"
+  #define hf_stricmp _stricmp
+  #define hf_strnicmp _strnicmp
+  #define hf_fseek64 _fseeki64
+  #define hf_ftell64 _ftelli64
+#else
+  #define _GNU_SOURCE
+  #include <gtk/gtk.h>
+  #include <dirent.h>
+  #include <sys/stat.h>
+  #include <sys/file.h>
+  #include <fcntl.h>
+  #include <unistd.h>
+  #include <strings.h>
+  #include <stdarg.h>
+  #include <limits.h>
+  #ifndef MAX_PATH
+    #define MAX_PATH 4096
+  #endif
+  #define PATH_SEP '/'
+  #define PATH_SEP_STR "/"
+  #define hf_stricmp strcasecmp
+  #define hf_strnicmp strncasecmp
+  #define hf_fseek64 fseeko
+  #define hf_ftell64 ftello
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.3.6"
+#define APP_VERSION "0.4.0"
 #endif
 
 #define ID_EDIT_PATH        101
@@ -50,7 +79,7 @@
  * SECTION 200: DATA STRUCTURES, GLOBAL STATE & DARK THEME BUFFERS
  * Stores discovered mod IDs, binary patch hashes, full source directory paths,
  * HellForge 0.5 compatibility metadata, active-mod whitelist, skipped mod
- * names, problem IDs, HD2SDK archive labels, tab buffers, and GDI handles.
+ * names, problem IDs, HD2SDK archive labels, tab buffers, and Win32/GTK3 state.
  * ============================================================================ */
 typedef struct {
     char key[MAX_STR];
@@ -103,6 +132,14 @@ int scan_completed = 0;
 /* Tabbed UI state (0=Overview, 1=Overlaps, 2=LoadOrder, 3=Compat, 4=FullReport) */
 int active_tab = 0;
 
+char output_buffer[OUT_BUF_SIZE];
+size_t output_len = 0;
+
+char tab_buffers[NUM_TABS][TAB_BUF_SIZE];
+size_t tab_lens[NUM_TABS] = {0};
+
+#ifdef _WIN32
+typedef HWND UI_WINDOW;
 HWND hEditPath    = NULL;
 HWND hEditOutput  = NULL;
 HBRUSH hBrBgDark  = NULL;
@@ -110,21 +147,24 @@ HBRUSH hBrCard    = NULL;
 HBRUSH hBrEdit    = NULL;
 HFONT hUiFont     = NULL;
 HFONT hMonoFont   = NULL;
-
-char output_buffer[OUT_BUF_SIZE];
-size_t output_len = 0;
-
-char tab_buffers[NUM_TABS][TAB_BUF_SIZE];
-size_t tab_lens[NUM_TABS] = {0};
+#else
+typedef GtkWidget *UI_WINDOW;
+GtkWidget *gMainWin    = NULL;
+GtkWidget *gEntryPath  = NULL;
+GtkWidget *gTextView   = NULL;
+GtkWidget *gTabBtns[NUM_TABS] = {0};
+GtkWidget *gCardVals[NUM_CARDS] = {0};
+#endif
 
 /* ============================================================================
  * SECTION 300: MULTI-TAB & FULL REPORT OUTPUT HELPERS
  * Safely appends formatted text into both the master Full Report buffer and
  * individual sidebar tab buffers (Overview, Overlaps, Load Order, Compat),
- * converting '\n' into Windows '\r\n' line breaks for the dark EDIT control.
+ * using '\r\n' on Windows EDIT controls and '\n' on Linux GTK TextViews.
  * ============================================================================ */
 void append_to_buf(char *dst, size_t *cur_len, size_t max_cap, const char *src) {
     for (const char *p = src; *p != '\0'; p++) {
+#ifdef _WIN32
         if (*p == '\n') {
             if (*cur_len + 2 >= max_cap) break;
             *(dst + (*cur_len)++) = '\r';
@@ -133,6 +173,11 @@ void append_to_buf(char *dst, size_t *cur_len, size_t max_cap, const char *src) 
             if (*cur_len + 1 >= max_cap) break;
             *(dst + (*cur_len)++) = *p;
         }
+#else
+        if (*p == '\r') continue;
+        if (*cur_len + 1 >= max_cap) break;
+        *(dst + (*cur_len)++) = *p;
+#endif
     }
     *(dst + *cur_len) = '\0';
 }
@@ -156,36 +201,47 @@ void tab_print(int tab_idx, const char *fmt, ...) {
     append_to_buf(tab_buffers[tab_idx], &tab_lens[tab_idx], TAB_BUF_SIZE, temp);
 }
 
-void switch_active_tab(HWND hwnd, int new_tab) {
+void switch_active_tab(UI_WINDOW hwnd, int new_tab) {
     if (new_tab < 0 || new_tab >= NUM_TABS) return;
     active_tab = new_tab;
-    if (hEditOutput) {
-        if (active_tab == (NUM_TABS - 1)) {
-            SetWindowTextA(hEditOutput, *output_buffer ? output_buffer :
-                           "Select your HellForge folder above and click 'Scan for Conflicts'.");
-        } else {
-            SetWindowTextA(hEditOutput, *tab_buffers[active_tab] ? tab_buffers[active_tab] :
-                           "Select your HellForge folder above and click 'Scan for Conflicts'.");
-        }
-    }
+    const char *fallback = "Select your HellForge folder above and click 'Scan for Conflicts'.";
+    const char *text = (active_tab == (NUM_TABS - 1))
+        ? (*output_buffer ? output_buffer : fallback)
+        : (*tab_buffers[active_tab] ? tab_buffers[active_tab] : fallback);
+
+#ifdef _WIN32
+    if (hEditOutput) SetWindowTextA(hEditOutput, text);
     for (int i = 0; i < NUM_TABS; i++) {
         HWND hTab = GetDlgItem(hwnd, ID_TAB_OVERVIEW + i);
         if (hTab) InvalidateRect(hTab, NULL, FALSE);
     }
     InvalidateRect(hwnd, NULL, FALSE);
+#else
+    (void)hwnd;
+    if (gTextView) {
+        GtkTextBuffer *buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(gTextView));
+        gtk_text_buffer_set_text(buf, text, -1);
+    }
+    for (int i = 0; i < NUM_TABS; i++) {
+        if (!gTabBtns[i]) continue;
+        GtkStyleContext *ctx = gtk_widget_get_style_context(gTabBtns[i]);
+        if (i == active_tab) gtk_style_context_add_class(ctx, "hf-tab-active");
+        else gtk_style_context_remove_class(ctx, "hf-tab-active");
+    }
+#endif
 }
 
 /* ============================================================================
  * SECTION 400: HD2SDK-COMMUNITYEDITION ARCHIVE HASH LOOKUP
  * Resolves 16-character game archive hashes into human-readable asset labels
  * using built-in HD2SDK-CommunityEdition mappings plus any optional local
- * hd2sdk_archives.txt or hashlists\*.txt files placed next to HFMCT.exe.
+ * hd2sdk_archives.txt or hashlists/ files placed next to the HFMCT binary.
  * ============================================================================ */
 int stristr_contains(const char *haystack, const char *needle) {
     if (!haystack || !needle || !*needle) return 0;
     size_t nlen = strlen(needle);
     for (const char *p = haystack; *p != '\0'; p++) {
-        if (_strnicmp(p, needle, nlen) == 0) return 1;
+        if (hf_strnicmp(p, needle, nlen) == 0) return 1;
     }
     return 0;
 }
@@ -196,14 +252,15 @@ int is_hellforge_builtin(const char *name) {
             stristr_contains(name, "hellforge-editor") ||
             stristr_contains(name, "hell-forge") ||
             stristr_contains(name, "zz.local.stats") ||
-            _stricmp(name, "vanilla-plus") == 0 ||
+            hf_stricmp(name, "vanilla-plus") == 0 ||
+            hf_stricmp(name, "hellforge-mods.json") == 0 ||
             stristr_contains(name, "HD2Runtime"));
 }
 
 void add_archive_label(const char *hash_hex, const char *label) {
     if (!hash_hex || !label || *hash_hex == '\0' || *label == '\0') return;
     for (int i = 0; i < archive_name_count; i++) {
-        if (_stricmp((archive_names + i)->key, hash_hex) == 0) return;
+        if (hf_stricmp((archive_names + i)->key, hash_hex) == 0) return;
     }
     if (archive_name_count < MAX_ENTRIES) {
         Entry *dst = archive_names + archive_name_count;
@@ -217,7 +274,7 @@ void add_archive_label(const char *hash_hex, const char *label) {
 
 const char *lookup_archive_label(const char *hash_hex) {
     for (int i = 0; i < archive_name_count; i++) {
-        if (_stricmp((archive_names + i)->key, hash_hex) == 0) {
+        if (hf_stricmp((archive_names + i)->key, hash_hex) == 0) {
             return (archive_names + i)->mod_source;
         }
     }
@@ -253,9 +310,7 @@ void parse_hashlist_file(const char *filepath) {
                                 *(desc + dlen - 1) == '"'  || *(desc + dlen - 1) == ',')) {
                 *(desc + (--dlen)) = '\0';
             }
-            if (dlen > 0) {
-                add_archive_label(hex_id, desc);
-            }
+            if (dlen > 0) add_archive_label(hex_id, desc);
         }
     }
     fclose(f);
@@ -264,7 +319,6 @@ void parse_hashlist_file(const char *filepath) {
 void init_hd2sdk_hashlists(void) {
     archive_name_count = 0;
 
-    /* Built-in HD2SDK-CommunityEdition core archive mappings (100% offline) */
     add_archive_label("9ba626afa44a3aa3", "Core Game Manifest / Entity Index (Shared by most mods)");
     add_archive_label("007e093ca718ca1a", "Weapons, Optics & Ballistics Archive");
     add_archive_label("033fd51c0660afa2", "Weapon Attachments & Scopes Bundle");
@@ -279,44 +333,110 @@ void init_hd2sdk_hashlists(void) {
     add_archive_label("a4c91830f2d7e654", "Ship Modules & Super Destroyer Upgrades");
 
     char exe_dir[MAX_PATH] = {0};
+#ifdef _WIN32
     GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
-    char *slash = strrchr(exe_dir, '\\');
+#else
+    ssize_t rlen = readlink("/proc/self/exe", exe_dir, MAX_PATH - 1);
+    if (rlen > 0) exe_dir[rlen] = '\0';
+#endif
+    char *slash = strrchr(exe_dir, PATH_SEP);
     if (slash) *slash = '\0';
 
     char local_hash_file[MAX_PATH];
-    snprintf(local_hash_file, sizeof(local_hash_file), "%s\\hd2sdk_archives.txt", exe_dir);
-    if (GetFileAttributesA(local_hash_file) != INVALID_FILE_ATTRIBUTES) {
-        parse_hashlist_file(local_hash_file);
-    }
+    snprintf(local_hash_file, sizeof(local_hash_file), "%s%chd2sdk_archives.txt", exe_dir, PATH_SEP);
+    parse_hashlist_file(local_hash_file);
 
+    char custom_dir[MAX_PATH];
+    snprintf(custom_dir, sizeof(custom_dir), "%s%chashlists", exe_dir, PATH_SEP);
+#ifdef _WIN32
     char custom_search[MAX_PATH];
-    snprintf(custom_search, sizeof(custom_search), "%s\\hashlists\\*", exe_dir);
+    snprintf(custom_search, sizeof(custom_search), "%s\\*", custom_dir);
     WIN32_FIND_DATAA fd;
     HANDLE hFind = FindFirstFileA(custom_search, &fd);
     if (hFind != INVALID_HANDLE_VALUE) {
         do {
             if (*fd.cFileName == '.' || (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
             char fpath[MAX_PATH];
-            snprintf(fpath, sizeof(fpath), "%s\\hashlists\\%s", exe_dir, fd.cFileName);
+            snprintf(fpath, sizeof(fpath), "%s\\%s", custom_dir, fd.cFileName);
             parse_hashlist_file(fpath);
         } while (FindNextFileA(hFind, &fd));
         FindClose(hFind);
     }
+#else
+    DIR *d = opendir(custom_dir);
+    if (d) {
+        struct dirent *ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (ent->d_name[0] == '.') continue;
+            char fpath[MAX_PATH];
+            snprintf(fpath, sizeof(fpath), "%s/%s", custom_dir, ent->d_name);
+            parse_hashlist_file(fpath);
+        }
+        closedir(d);
+    }
+#endif
 }
 
 /* ============================================================================
  * SECTION 500: ACTIVE MOD TOGGLED-STATE & PROBLEM ID LOADER
  * Reads active/enabled mods and blocked/problem IDs (such as pack.pack) from
- * the newest session's result.json first, stripping trailing version numbers
- * so IDs match hellforge-mod.json manifests accurately.
+ * the newest session's result.json first across Windows and Linux paths.
  * ============================================================================ */
 int resolved_individual_mod_tokens = 0;
+
+int find_newest_session_dir(const char *hellforge_root, char *out_folder, size_t out_size) {
+    if (!out_folder || out_size == 0) return 0;
+    *out_folder = '\0';
+    char sessions_dir[MAX_PATH];
+    snprintf(sessions_dir, sizeof(sessions_dir), "%s%clogs%csessions",
+             hellforge_root, PATH_SEP, PATH_SEP);
+
+#ifdef _WIN32
+    char search[MAX_PATH];
+    snprintf(search, sizeof(search), "%s\\*", sessions_dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE hFind = FindFirstFileA(search, &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return 0;
+
+    FILETIME newest_time = {0, 0};
+    do {
+        if (*fd.cFileName == '.') continue;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+            CompareFileTime(&fd.ftLastWriteTime, &newest_time) > 0) {
+            newest_time = fd.ftLastWriteTime;
+            strncpy(out_folder, fd.cFileName, out_size - 1);
+            out_folder[out_size - 1] = '\0';
+        }
+    } while (FindNextFileA(hFind, &fd));
+    FindClose(hFind);
+#else
+    DIR *d = opendir(sessions_dir);
+    if (!d) return 0;
+    time_t newest_mtime = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        char full[MAX_PATH];
+        snprintf(full, sizeof(full), "%s/%s", sessions_dir, ent->d_name);
+        struct stat st;
+        if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+            if (st.st_mtime >= newest_mtime) {
+                newest_mtime = st.st_mtime;
+                strncpy(out_folder, ent->d_name, out_size - 1);
+                out_folder[out_size - 1] = '\0';
+            }
+        }
+    }
+    closedir(d);
+#endif
+    return (*out_folder != '\0');
+}
 
 void add_problem_id_token(const char *token) {
     if (!token || *token == '\0') return;
     if (is_hellforge_builtin(token)) return;
     for (int i = 0; i < problem_id_count; i++) {
-        if (_stricmp(problem_ids[i], token) == 0) return;
+        if (hf_stricmp(problem_ids[i], token) == 0) return;
     }
     if (problem_id_count < MAX_ENTRIES) {
         strncpy(problem_ids[problem_id_count], token, MAX_STR - 1);
@@ -334,7 +454,6 @@ void add_active_token(const char *token, int is_pack_uuid) {
     while (len > 0 && (clean_tok[len - 1] == ' ' || clean_tok[len - 1] == '\t')) {
         clean_tok[--len] = '\0';
     }
-    /* Strip trailing version suffix (e.g., "giblett.scope-of-authority 2.27.15") */
     char *space = strchr(clean_tok, ' ');
     if (space && *(space + 1) >= '0' && *(space + 1) <= '9') {
         *space = '\0';
@@ -342,15 +461,13 @@ void add_active_token(const char *token, int is_pack_uuid) {
 
     if (*clean_tok == '\0' || is_hellforge_builtin(clean_tok)) return;
     for (int i = 0; i < active_token_count; i++) {
-        if (_stricmp(active_tokens[i], clean_tok) == 0) return;
+        if (hf_stricmp(active_tokens[i], clean_tok) == 0) return;
     }
     if (active_token_count < MAX_ENTRIES) {
         strncpy(active_tokens[active_token_count], clean_tok, MAX_STR - 1);
         active_tokens[active_token_count][MAX_STR - 1] = '\0';
         active_token_count++;
-        if (!is_pack_uuid) {
-            resolved_individual_mod_tokens++;
-        }
+        if (!is_pack_uuid) resolved_individual_mod_tokens++;
     }
 }
 
@@ -359,34 +476,21 @@ void parse_active_json_file(const char *filepath) {
     if (!f) return;
 
     char line[LINE_BUF];
-    int in_loaded = 0;
-    int in_disabled = 0;
-    int in_problems = 0;
+    int in_loaded = 0, in_disabled = 0, in_problems = 0;
 
     while (fgets(line, sizeof(line), f)) {
         if (strstr(line, "\"problems\"")) {
-            in_loaded = 0;
-            in_disabled = 0;
-            in_problems = 1;
-            continue;
+            in_loaded = 0; in_disabled = 0; in_problems = 1; continue;
         }
         if (strstr(line, "\"loaded\"") || strstr(line, "\"enabled\"") ||
             strstr(line, "\"activeMods\"") || strstr(line, "\"mods\"")) {
-            in_loaded = 1;
-            in_disabled = 0;
-            in_problems = 0;
-            continue;
+            in_loaded = 1; in_disabled = 0; in_problems = 0; continue;
         }
         if (strstr(line, "\"disabled\"")) {
-            in_loaded = 0;
-            in_disabled = 1;
-            in_problems = 0;
-            continue;
+            in_loaded = 0; in_disabled = 1; in_problems = 0; continue;
         }
         if (strchr(line, ']')) {
-            in_loaded = 0;
-            in_disabled = 0;
-            in_problems = 0;
+            in_loaded = 0; in_disabled = 0; in_problems = 0;
         }
 
         if (in_problems) {
@@ -397,16 +501,14 @@ void parse_active_json_file(const char *filepath) {
                 if (q2 && (q2 - q1 - 1) > 0 && (q2 - q1 - 1) < MAX_STR) {
                     char tok[MAX_STR] = {0};
                     strncpy(tok, q1 + 1, (size_t)(q2 - q1 - 1));
-                    if (_stricmp(tok, "id") != 0 && _stricmp(tok, "reason") != 0 &&
-                        _stricmp(tok, "error") != 0 && _stricmp(tok, "problems") != 0) {
+                    if (hf_stricmp(tok, "id") != 0 && hf_stricmp(tok, "reason") != 0 &&
+                        hf_stricmp(tok, "error") != 0 && hf_stricmp(tok, "problems") != 0) {
                         add_problem_id_token(tok);
                     }
                 }
             }
         } else if (in_loaded && !in_disabled) {
-            if (strstr(line, "\"enabled\": false") || strstr(line, "\"enabled\":false")) {
-                continue;
-            }
+            if (strstr(line, "\"enabled\": false") || strstr(line, "\"enabled\":false")) continue;
             char *pos = strstr(line, "\"id\"");
             char *q1 = pos ? strchr(pos + 4, '"') : strchr(line, '"');
             if (q1) {
@@ -414,7 +516,7 @@ void parse_active_json_file(const char *filepath) {
                 if (q2 && (q2 - q1 - 1) > 0 && (q2 - q1 - 1) < MAX_STR) {
                     char tok[MAX_STR] = {0};
                     strncpy(tok, q1 + 1, (size_t)(q2 - q1 - 1));
-                    if (_strnicmp(tok, "pack.", 5) == 0) {
+                    if (hf_strnicmp(tok, "pack.", 5) == 0) {
                         add_active_token(tok + 5, 1);
                         add_active_token(tok, 1);
                     } else {
@@ -426,14 +528,13 @@ void parse_active_json_file(const char *filepath) {
     }
     fclose(f);
 }
-
 void scan_json_folder_for_active(const char *folder_path) {
+#ifdef _WIN32
     char search[MAX_PATH];
     snprintf(search, sizeof(search), "%s\\*.json", folder_path);
     WIN32_FIND_DATAA fd;
     HANDLE hFind = FindFirstFileA(search, &fd);
     if (hFind == INVALID_HANDLE_VALUE) return;
-
     do {
         if (*fd.cFileName == '.' || (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
         char fpath[MAX_PATH];
@@ -441,6 +542,21 @@ void scan_json_folder_for_active(const char *folder_path) {
         parse_active_json_file(fpath);
     } while (FindNextFileA(hFind, &fd));
     FindClose(hFind);
+#else
+    DIR *d = opendir(folder_path);
+    if (!d) return;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        size_t len = strlen(ent->d_name);
+        if (len > 5 && hf_stricmp(ent->d_name + len - 5, ".json") == 0) {
+            char fpath[MAX_PATH];
+            snprintf(fpath, sizeof(fpath), "%s/%s", folder_path, ent->d_name);
+            parse_active_json_file(fpath);
+        }
+    }
+    closedir(d);
+#endif
 }
 
 void load_active_mod_whitelist(const char *hellforge_root) {
@@ -451,46 +567,37 @@ void load_active_mod_whitelist(const char *hellforge_root) {
     resolved_individual_mod_tokens = 0;
 
     int found_session_result = 0;
+    char newest_folder[MAX_PATH] = {0};
 
-    char sessions_search[MAX_PATH];
-    snprintf(sessions_search, sizeof(sessions_search), "%s\\logs\\sessions\\*", hellforge_root);
-
-    WIN32_FIND_DATAA fd;
-    HANDLE hFind = FindFirstFileA(sessions_search, &fd);
-    if (hFind != INVALID_HANDLE_VALUE) {
-        FILETIME newest_time = {0, 0};
-        char newest_folder[MAX_PATH] = {0};
-        do {
-            if (*fd.cFileName == '.') continue;
-            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
-                CompareFileTime(&fd.ftLastWriteTime, &newest_time) > 0) {
-                newest_time = fd.ftLastWriteTime;
-                strncpy(newest_folder, fd.cFileName, MAX_PATH - 1);
-                newest_folder[MAX_PATH - 1] = '\0';
-            }
-        } while (FindNextFileA(hFind, &fd));
-        FindClose(hFind);
-
-        if (*newest_folder != '\0') {
-            char result_path[MAX_PATH];
-            snprintf(result_path, sizeof(result_path), "%s\\logs\\sessions\\%s\\result.json",
-                     hellforge_root, newest_folder);
-            if (GetFileAttributesA(result_path) != INVALID_FILE_ATTRIBUTES) {
-                parse_active_json_file(result_path);
-                found_session_result = 1;
-            }
+    if (find_newest_session_dir(hellforge_root, newest_folder, sizeof(newest_folder))) {
+        char result_path[MAX_PATH];
+        snprintf(result_path, sizeof(result_path), "%s%clogs%csessions%c%s%cresult.json",
+                 hellforge_root, PATH_SEP, PATH_SEP, PATH_SEP, newest_folder, PATH_SEP);
+        FILE *chk = fopen(result_path, "r");
+        if (chk) {
+            fclose(chk);
+            parse_active_json_file(result_path);
+            found_session_result = 1;
         }
     }
 
     if (!found_session_result) {
         scan_json_folder_for_active(hellforge_root);
-
+#ifdef _WIN32
         const char *appdata = getenv("APPDATA");
         if (appdata && *appdata) {
             char sub_dir[MAX_PATH];
             snprintf(sub_dir, sizeof(sub_dir), "%s\\HellForge", appdata);
             scan_json_folder_for_active(sub_dir);
         }
+#else
+        const char *home = getenv("HOME");
+        if (home && *home) {
+            char sub_dir[MAX_PATH];
+            snprintf(sub_dir, sizeof(sub_dir), "%s/.config/HellForge", home);
+            scan_json_folder_for_active(sub_dir);
+        }
+#endif
     }
 
     if (resolved_individual_mod_tokens > 0) {
@@ -499,7 +606,6 @@ void load_active_mod_whitelist(const char *hellforge_root) {
 }
 
 int slug_matches_filename(const char *slug, const char *filename) {
-    /* Strip author prefix like "giblett." or "local." before slug matching */
     const char *base_slug = strchr(slug, '.');
     base_slug = (base_slug && *(base_slug + 1)) ? (base_slug + 1) : slug;
 
@@ -528,10 +634,10 @@ int is_mod_toggled_active(const char *mod_filename, const char *mod_id_opt) {
     for (int i = 0; i < active_token_count; i++) {
         const char *tok = active_tokens[i];
         if (mod_id_opt && *mod_id_opt) {
-            if (_stricmp(tok, mod_id_opt) == 0) return 1;
+            if (hf_stricmp(tok, mod_id_opt) == 0) return 1;
             if (slug_matches_filename(tok, mod_id_opt)) return 1;
         }
-        if (_stricmp(tok, mod_filename) == 0) return 1;
+        if (hf_stricmp(tok, mod_filename) == 0) return 1;
         if (slug_matches_filename(tok, mod_filename)) return 1;
     }
     return 0;
@@ -546,7 +652,7 @@ int is_mod_toggled_active(const char *mod_filename, const char *mod_id_opt) {
 void track_skipped_mod(const char *mod_source) {
     if (!mod_source || *mod_source == '\0') return;
     for (int i = 0; i < skipped_inactive_count; i++) {
-        if (_stricmp(skipped_mods[i], mod_source) == 0) return;
+        if (hf_stricmp(skipped_mods[i], mod_source) == 0) return;
     }
     if (skipped_inactive_count < MAX_ENTRIES) {
         strncpy(skipped_mods[skipped_inactive_count], mod_source, MAX_STR - 1);
@@ -557,7 +663,7 @@ void track_skipped_mod(const char *mod_source) {
 
 void untrack_skipped_mod(const char *mod_source) {
     for (int i = 0; i < skipped_inactive_count; i++) {
-        if (_stricmp(skipped_mods[i], mod_source) == 0) {
+        if (hf_stricmp(skipped_mods[i], mod_source) == 0) {
             for (int j = i; j < skipped_inactive_count - 1; j++) {
                 strcpy(skipped_mods[j], skipped_mods[j + 1]);
             }
@@ -569,7 +675,7 @@ void untrack_skipped_mod(const char *mod_source) {
 
 ModCompatInfo *get_or_add_compat(const char *mod_source) {
     for (int i = 0; i < compat_count; i++) {
-        if (_stricmp((compat_list + i)->mod_source, mod_source) == 0) {
+        if (hf_stricmp((compat_list + i)->mod_source, mod_source) == 0) {
             return (compat_list + i);
         }
     }
@@ -592,9 +698,9 @@ void register_mod_file_feature(const char *mod_source, const char *entry_name, i
     if (year > info->file_year) info->file_year = year;
 
     size_t len = strlen(entry_name);
-    if (len >= 4 && _stricmp(entry_name + len - 4, ".dll") == 0) info->has_dll = 1;
-    else if (len >= 4 && _stricmp(entry_name + len - 4, ".lua") == 0) info->has_lua_or_json = 1;
-    else if (len >= 5 && _stricmp(entry_name + len - 5, ".json") == 0) info->has_lua_or_json = 1;
+    if (len >= 4 && hf_stricmp(entry_name + len - 4, ".dll") == 0) info->has_dll = 1;
+    else if (len >= 4 && hf_stricmp(entry_name + len - 4, ".lua") == 0) info->has_lua_or_json = 1;
+    else if (len >= 5 && hf_stricmp(entry_name + len - 5, ".json") == 0) info->has_lua_or_json = 1;
 }
 
 void register_mod_id(const char *id, const char *mod_source) {
@@ -610,7 +716,7 @@ void register_mod_id(const char *id, const char *mod_source) {
 
     int is_flagged_problem = 0;
     for (int p = 0; p < problem_id_count; p++) {
-        if (_stricmp(problem_ids[p], id) == 0) {
+        if (hf_stricmp(problem_ids[p], id) == 0) {
             is_flagged_problem = 1;
             break;
         }
@@ -618,27 +724,27 @@ void register_mod_id(const char *id, const char *mod_source) {
 
     if (is_flagged_problem) {
         gui_print("[PROBLEM ID MATCH] Blocked/problem mod ID '%s' is located in:\n"
-                  "                   %s\\%s%s\n",
-                  id, active_scan_dir, mod_source,
+                  "                   %s%c%s%s\n",
+                  id, active_scan_dir, PATH_SEP, mod_source,
                   scan_manifest_only ? " (Currently inactive/refused)" : "");
         tab_print(1, "[PROBLEM ID MATCH] Blocked/problem mod ID '%s' is located in:\n"
-                     "                   %s\\%s%s\n\n",
-                     id, active_scan_dir, mod_source,
+                     "                   %s%c%s%s\n\n",
+                     id, active_scan_dir, PATH_SEP, mod_source,
                      scan_manifest_only ? " (Currently inactive/refused)" : "");
     }
 
     for (int i = 0; i < id_count; i++) {
-        if (_stricmp((mod_ids + i)->key, id) == 0) {
+        if (hf_stricmp((mod_ids + i)->key, id) == 0) {
             gui_print("[ID CONFLICT] Duplicate mod ID '%s' found in:\n"
-                      "              1) %s\\%s\n"
-                      "              2) %s\\%s\n",
-                      id, (mod_ids + i)->source_dir, (mod_ids + i)->mod_source,
-                      active_scan_dir, mod_source);
+                      "              1) %s%c%s\n"
+                      "              2) %s%c%s\n",
+                      id, (mod_ids + i)->source_dir, PATH_SEP, (mod_ids + i)->mod_source,
+                      active_scan_dir, PATH_SEP, mod_source);
             tab_print(1, "[ID CONFLICT] Duplicate mod ID '%s' found in:\n"
-                         "              1) %s\\%s\n"
-                         "              2) %s\\%s\n\n",
-                         id, (mod_ids + i)->source_dir, (mod_ids + i)->mod_source,
-                         active_scan_dir, mod_source);
+                         "              1) %s%c%s\n"
+                         "              2) %s%c%s\n\n",
+                         id, (mod_ids + i)->source_dir, PATH_SEP, (mod_ids + i)->mod_source,
+                         active_scan_dir, PATH_SEP, mod_source);
             dup_id_count++;
             conflict_count++;
         }
@@ -672,7 +778,7 @@ void register_patch_file(const char *filename, const char *mod_source) {
     if (dot) *dot = '\0';
     if (*base_hash == '\0') return;
 
-    int is_core_manifest = (_stricmp(base_hash, "9ba626afa44a3aa3") == 0);
+    int is_core_manifest = (hf_stricmp(base_hash, "9ba626afa44a3aa3") == 0);
 
     ModCompatInfo *info = get_or_add_compat(mod_source);
     if (info) {
@@ -681,8 +787,8 @@ void register_patch_file(const char *filename, const char *mod_source) {
     }
 
     for (int i = 0; i < patch_count; i++) {
-        if (_stricmp((patch_files + i)->key, base_hash) == 0 &&
-            _stricmp((patch_files + i)->mod_source, mod_source) == 0) {
+        if (hf_stricmp((patch_files + i)->key, base_hash) == 0 &&
+            hf_stricmp((patch_files + i)->mod_source, mod_source) == 0) {
             return;
         }
     }
@@ -690,7 +796,7 @@ void register_patch_file(const char *filename, const char *mod_source) {
     if (!is_core_manifest) {
         int prior_mods = 0;
         for (int i = 0; i < patch_count; i++) {
-            if (_stricmp((patch_files + i)->key, base_hash) == 0) prior_mods++;
+            if (hf_stricmp((patch_files + i)->key, base_hash) == 0) prior_mods++;
         }
         if (prior_mods == 1) {
             asset_overlap_count++;
@@ -712,9 +818,9 @@ void register_patch_file(const char *filename, const char *mod_source) {
 
 /* ============================================================================
  * SECTION 700: JSON STREAM PARSER
- * Reads lines from any open FILE* stream (unpacked file or tar.exe pipe) to
- * extract the string value of "id" and any HellForge/SDK target version
- * ("hellforge", "sdk", "api") inside hellforge-mod.json.
+ * Reads lines from any open FILE* stream to extract the string value of "id"
+ * and any HellForge/SDK target version ("hellforge", "sdk", "api") inside
+ * hellforge-mod.json.
  * ============================================================================ */
 void extract_json_string_val(const char *line, const char *key_token, char *out_buf, size_t out_size) {
     char *pos = strstr((char *)line, key_token);
@@ -738,28 +844,20 @@ void parse_json_stream(FILE *f, const char *mod_source) {
     char found_hf[64] = {0};
 
     while (fgets(line, sizeof(line), f)) {
-        if (*found_id == '\0') {
-            extract_json_string_val(line, "\"id\"", found_id, sizeof(found_id));
-        }
-        if (*found_hf == '\0') {
-            extract_json_string_val(line, "\"hellforge\"", found_hf, sizeof(found_hf));
-        }
-        if (*found_hf == '\0') {
-            extract_json_string_val(line, "\"sdk\"", found_hf, sizeof(found_hf));
-        }
-        if (*found_hf == '\0') {
-            extract_json_string_val(line, "\"api\"", found_hf, sizeof(found_hf));
-        }
+        if (*found_id == '\0') extract_json_string_val(line, "\"id\"", found_id, sizeof(found_id));
+        if (*found_hf == '\0') extract_json_string_val(line, "\"hellforge\"", found_hf, sizeof(found_hf));
+        if (*found_hf == '\0') extract_json_string_val(line, "\"sdk\"", found_hf, sizeof(found_hf));
+        if (*found_hf == '\0') extract_json_string_val(line, "\"api\"", found_hf, sizeof(found_hf));
     }
 
     if (*found_id != '\0') {
         register_mod_id(found_id, mod_source);
-    } else {
+    } else if (!scan_manifest_only) {
         ModCompatInfo *info = get_or_add_compat(mod_source);
         if (info) info->has_manifest = 1;
     }
 
-    if (*found_hf != '\0') {
+    if (!scan_manifest_only && *found_hf != '\0') {
         ModCompatInfo *info = get_or_add_compat(mod_source);
         if (info) {
             strncpy(info->hf_target, found_hf, sizeof(info->hf_target) - 1);
@@ -798,13 +896,13 @@ int is_disabled_subpath(const char *rel_path) {
         if (seg_len > 0 && seg_len < 64) {
             char seg[64] = {0};
             strncpy(seg, seg_start, seg_len);
-            if (_stricmp(seg, "disabled") == 0 ||
-                _stricmp(seg, "inactive") == 0 ||
-                _stricmp(seg, "optional") == 0 ||
-                _stricmp(seg, "options") == 0 ||
-                _stricmp(seg, "backup") == 0 ||
-                _stricmp(seg, "unused") == 0 ||
-                _stricmp(seg, "alt") == 0) {
+            if (hf_stricmp(seg, "disabled") == 0 ||
+                hf_stricmp(seg, "inactive") == 0 ||
+                hf_stricmp(seg, "optional") == 0 ||
+                hf_stricmp(seg, "options") == 0 ||
+                hf_stricmp(seg, "backup") == 0 ||
+                hf_stricmp(seg, "unused") == 0 ||
+                hf_stricmp(seg, "alt") == 0) {
                 return 1;
             }
         }
@@ -1018,20 +1116,20 @@ void extract_and_parse_zip_manifest(FILE *f, uint32_t local_hdr_offset,
                                     uint32_t uncomp_size, const char *zip_name) {
     if (uncomp_size == 0 || uncomp_size > 262144 || comp_size > 262144) return;
 
-    int64_t saved_pos = _ftelli64(f);
-    _fseeki64(f, (int64_t)local_hdr_offset, SEEK_SET);
+    int64_t saved_pos = (int64_t)hf_ftell64(f);
+    hf_fseek64(f, local_hdr_offset, SEEK_SET);
 
     uint8_t lhdr[30];
     if (fread(lhdr, 1, 30, f) != 30 ||
         *(lhdr + 0) != 0x50 || *(lhdr + 1) != 0x4b ||
         *(lhdr + 2) != 0x03 || *(lhdr + 3) != 0x04) {
-        _fseeki64(f, saved_pos, SEEK_SET);
+        hf_fseek64(f, saved_pos, SEEK_SET);
         return;
     }
 
     uint16_t lname_len  = *(uint16_t *)(lhdr + 26);
     uint16_t lextra_len = *(uint16_t *)(lhdr + 28);
-    _fseeki64(f, (int64_t)(lname_len + lextra_len), SEEK_CUR);
+    hf_fseek64(f, (int64_t)(lname_len + lextra_len), SEEK_CUR);
 
     if (method == 0) {
         char *raw = (char *)calloc(uncomp_size + 1, 1);
@@ -1056,14 +1154,15 @@ void extract_and_parse_zip_manifest(FILE *f, uint32_t local_hdr_offset,
         if (ubuf) free(ubuf);
     }
 
-    _fseeki64(f, saved_pos, SEEK_SET);
+    hf_fseek64(f, saved_pos, SEEK_SET);
 }
+
 void scan_zip_archive(const char *zip_path, const char *zip_name) {
     FILE *f = fopen(zip_path, "rb");
     if (!f) return;
 
-    if (_fseeki64(f, 0, SEEK_END) != 0) { fclose(f); return; }
-    int64_t file_size = _ftelli64(f);
+    if (hf_fseek64(f, 0, SEEK_END) != 0) { fclose(f); return; }
+    int64_t file_size = (int64_t)hf_ftell64(f);
     if (file_size < 22) { fclose(f); return; }
 
     int64_t search_len = (file_size < 65557) ? file_size : 65557;
@@ -1071,7 +1170,7 @@ void scan_zip_archive(const char *zip_path, const char *zip_name) {
     uint8_t *buf = (uint8_t *)malloc((size_t)search_len);
     if (!buf) { fclose(f); return; }
 
-    _fseeki64(f, search_start, SEEK_SET);
+    hf_fseek64(f, search_start, SEEK_SET);
     fread(buf, 1, (size_t)search_len, f);
 
     int64_t eocd_offset = -1;
@@ -1087,13 +1186,12 @@ void scan_zip_archive(const char *zip_path, const char *zip_name) {
 
     uint16_t total_entries = 0;
     uint32_t cd_offset = 0;
-    _fseeki64(f, eocd_offset + 10, SEEK_SET);
+    hf_fseek64(f, eocd_offset + 10, SEEK_SET);
     fread(&total_entries, sizeof(uint16_t), 1, f);
-    _fseeki64(f, eocd_offset + 16, SEEK_SET);
+    hf_fseek64(f, eocd_offset + 16, SEEK_SET);
     fread(&cd_offset, sizeof(uint32_t), 1, f);
 
-    /* Pass 1: Read hellforge-mod.json first so manifest ID determines active state */
-    _fseeki64(f, (int64_t)cd_offset, SEEK_SET);
+    hf_fseek64(f, (int64_t)cd_offset, SEEK_SET);
     for (uint16_t i = 0; i < total_entries; i++) {
         uint8_t hdr[46];
         if (fread(hdr, 1, 46, f) != 46) break;
@@ -1111,19 +1209,18 @@ void scan_zip_archive(const char *zip_path, const char *zip_name) {
         char entry_name[MAX_PATH] = {0};
         uint16_t read_len = (name_len < MAX_PATH - 1) ? name_len : (MAX_PATH - 1);
         fread(entry_name, 1, read_len, f);
-        if (name_len > read_len) _fseeki64(f, name_len - read_len, SEEK_CUR);
-        _fseeki64(f, extra_len + comment_len, SEEK_CUR);
+        if (name_len > read_len) hf_fseek64(f, name_len - read_len, SEEK_CUR);
+        hf_fseek64(f, extra_len + comment_len, SEEK_CUR);
 
         if (is_disabled_subpath(entry_name)) continue;
 
         size_t elen = strlen(entry_name);
-        if (elen >= 18 && _stricmp(entry_name + elen - 18, "hellforge-mod.json") == 0) {
+        if (elen >= 18 && hf_stricmp(entry_name + elen - 18, "hellforge-mod.json") == 0) {
             extract_and_parse_zip_manifest(f, local_off, method, comp_size, uncomp_size, zip_name);
         }
     }
 
-    /* Pass 2: Inspect .patch_, .dll, .lua, .json entries if mod is active */
-    _fseeki64(f, (int64_t)cd_offset, SEEK_SET);
+    hf_fseek64(f, (int64_t)cd_offset, SEEK_SET);
     for (uint16_t i = 0; i < total_entries; i++) {
         uint8_t hdr[46];
         if (fread(hdr, 1, 46, f) != 46) break;
@@ -1139,8 +1236,8 @@ void scan_zip_archive(const char *zip_path, const char *zip_name) {
         char entry_name[MAX_PATH] = {0};
         uint16_t read_len = (name_len < MAX_PATH - 1) ? name_len : (MAX_PATH - 1);
         fread(entry_name, 1, read_len, f);
-        if (name_len > read_len) _fseeki64(f, name_len - read_len, SEEK_CUR);
-        _fseeki64(f, extra_len + comment_len, SEEK_CUR);
+        if (name_len > read_len) hf_fseek64(f, name_len - read_len, SEEK_CUR);
+        hf_fseek64(f, extra_len + comment_len, SEEK_CUR);
 
         if (is_disabled_subpath(entry_name)) continue;
 
@@ -1154,108 +1251,91 @@ void scan_zip_archive(const char *zip_path, const char *zip_name) {
 
 /* ============================================================================
  * SECTION 900: RECURSIVE UNPACKED DIRECTORY SCANNER
- * Walks unpacked mod folders in two passes: first locating hellforge-mod.json
- * so the manifest ID confirms whether the mod is active, then inspecting
- * .patch_, .dll, .lua, and .json files while skipping disabled sub-folders.
+ * Walks unpacked mod folders in two passes across Windows and Linux: first
+ * locating hellforge-mod.json, then inspecting .patch_, .dll, .lua, and .json
+ * files while skipping disabled sub-folders.
  * ============================================================================ */
-void scan_directory_manifests(const char *base_path, const char *root_mod_name) {
+void scan_directory_pass(const char *base_path, const char *root_mod_name, int manifests_only) {
+#ifdef _WIN32
     char search_path[MAX_PATH];
     snprintf(search_path, sizeof(search_path), "%s\\*", base_path);
-
     WIN32_FIND_DATAA fd;
     HANDLE hFind = FindFirstFileA(search_path, &fd);
     if (hFind == INVALID_HANDLE_VALUE) return;
 
     do {
         if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+        char full_path[MAX_PATH];
+        snprintf(full_path, sizeof(full_path), "%s\\%s", base_path, fd.cFileName);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             if (is_disabled_subpath(fd.cFileName)) continue;
-            char full_path[MAX_PATH];
-            snprintf(full_path, sizeof(full_path), "%s\\%s", base_path, fd.cFileName);
-            scan_directory_manifests(full_path, root_mod_name);
-        } else if (_stricmp(fd.cFileName, "hellforge-mod.json") == 0) {
-            char full_path[MAX_PATH];
-            snprintf(full_path, sizeof(full_path), "%s\\%s", base_path, fd.cFileName);
-            FILE *jf = fopen(full_path, "r");
-            if (jf) {
-                parse_json_stream(jf, root_mod_name);
-                fclose(jf);
+            scan_directory_pass(full_path, root_mod_name, manifests_only);
+        } else if (manifests_only) {
+            if (hf_stricmp(fd.cFileName, "hellforge-mod.json") == 0) {
+                FILE *jf = fopen(full_path, "r");
+                if (jf) { parse_json_stream(jf, root_mod_name); fclose(jf); }
             }
-        }
-    } while (FindNextFileA(hFind, &fd));
-
-    FindClose(hFind);
-}
-
-void scan_directory_assets(const char *base_path, const char *root_mod_name) {
-    char search_path[MAX_PATH];
-    snprintf(search_path, sizeof(search_path), "%s\\*", base_path);
-
-    WIN32_FIND_DATAA fd;
-    HANDLE hFind = FindFirstFileA(search_path, &fd);
-    if (hFind == INVALID_HANDLE_VALUE) return;
-
-    do {
-        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (is_disabled_subpath(fd.cFileName)) continue;
-            char full_path[MAX_PATH];
-            snprintf(full_path, sizeof(full_path), "%s\\%s", base_path, fd.cFileName);
-            scan_directory_assets(full_path, root_mod_name);
         } else {
             SYSTEMTIME st;
             int file_year = 0;
             if (FileTimeToSystemTime(&fd.ftLastWriteTime, &st)) file_year = st.wYear;
-
             register_mod_file_feature(root_mod_name, fd.cFileName, file_year);
-
             if (!scan_manifest_only && strstr(fd.cFileName, ".patch_") != NULL) {
                 register_patch_file(fd.cFileName, root_mod_name);
             }
         }
     } while (FindNextFileA(hFind, &fd));
-
     FindClose(hFind);
+#else
+    DIR *d = opendir(base_path);
+    if (!d) return;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        char full_path[MAX_PATH];
+        snprintf(full_path, sizeof(full_path), "%s/%s", base_path, ent->d_name);
+        struct stat st;
+        if (stat(full_path, &st) != 0) continue;
+
+        if (S_ISDIR(st.st_mode)) {
+            if (is_disabled_subpath(ent->d_name)) continue;
+            scan_directory_pass(full_path, root_mod_name, manifests_only);
+        } else if (manifests_only) {
+            if (hf_stricmp(ent->d_name, "hellforge-mod.json") == 0) {
+                FILE *jf = fopen(full_path, "r");
+                if (jf) { parse_json_stream(jf, root_mod_name); fclose(jf); }
+            }
+        } else {
+            struct tm *tm_info = localtime(&st.st_mtime);
+            int file_year = tm_info ? (tm_info->tm_year + 1900) : 0;
+            register_mod_file_feature(root_mod_name, ent->d_name, file_year);
+            if (!scan_manifest_only && strstr(ent->d_name, ".patch_") != NULL) {
+                register_patch_file(ent->d_name, root_mod_name);
+            }
+        }
+    }
+    closedir(d);
+#endif
 }
 
 void scan_directory(const char *base_path, const char *root_mod_name) {
-    scan_directory_manifests(base_path, root_mod_name);
-    scan_directory_assets(base_path, root_mod_name);
+    scan_directory_pass(base_path, root_mod_name, 1);
+    scan_directory_pass(base_path, root_mod_name, 0);
 }
 
 /* ============================================================================
  * SECTION 1000: LATEST SESSION RUNTIME LOG PARSER
- * Locates the newest session folder inside <HellForge>\logs\sessions and
+ * Locates the newest session folder inside <HellForge>/logs/sessions and
  * scans modloader.log for conflict, collision, overwrite, or refusal warnings,
  * ignores benign "0 refused" lines, and explains deferred table-wait notes.
  * ============================================================================ */
 void scan_latest_session_log(const char *hellforge_root) {
-    char sessions_search[MAX_PATH];
-    snprintf(sessions_search, sizeof(sessions_search), "%s\\logs\\sessions\\*", hellforge_root);
-
-    WIN32_FIND_DATAA fd;
-    HANDLE hFind = FindFirstFileA(sessions_search, &fd);
-    if (hFind == INVALID_HANDLE_VALUE) return;
-
-    FILETIME newest_time = {0, 0};
     char newest_folder[MAX_PATH] = {0};
-
-    do {
-        if (*fd.cFileName == '.') continue;
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
-            CompareFileTime(&fd.ftLastWriteTime, &newest_time) > 0) {
-            newest_time = fd.ftLastWriteTime;
-            strncpy(newest_folder, fd.cFileName, MAX_PATH - 1);
-            newest_folder[MAX_PATH - 1] = '\0';
-        }
-    } while (FindNextFileA(hFind, &fd));
-    FindClose(hFind);
-
-    if (*newest_folder == '\0') return;
+    if (!find_newest_session_dir(hellforge_root, newest_folder, sizeof(newest_folder))) return;
 
     char log_path[MAX_PATH];
-    snprintf(log_path, sizeof(log_path), "%s\\logs\\sessions\\%s\\modloader.log",
-             hellforge_root, newest_folder);
+    snprintf(log_path, sizeof(log_path), "%s%clogs%csessions%c%s%cmodloader.log",
+             hellforge_root, PATH_SEP, PATH_SEP, PATH_SEP, newest_folder, PATH_SEP);
 
     FILE *lf = fopen(log_path, "r");
     if (!lf) return;
@@ -1304,9 +1384,9 @@ void scan_latest_session_log(const char *hellforge_root) {
 /* ============================================================================
  * SECTION 1100: LOAD ORDER ANALYZER & PLAIN-ENGLISH SUMMARY GENERATOR
  * Reads 'mods.loaded' and 'mods.problems' from the newest session's result.json,
- * checks active load order, evaluates HellForge 0.5 compatibility, routes data
- * into both the Full Report and individual sidebar tabs (01 Overview,
- * 02 Overlaps, 03 Load Order, 04 Compatibility), and ranks all active mods.
+ * counts virtual Modpack Groups separately from Individual Mods, evaluates
+ * HellForge 0.5 compatibility, routes data into all 5 sidebar tabs, and ranks
+ * active mods in plain English.
  * ============================================================================ */
 typedef struct {
     char id[MAX_STR];
@@ -1365,12 +1445,16 @@ void print_compat_summary(void) {
         }
     }
 
-    gui_print("   * Native HellForge 0.5+ Format: %d mod(s) (Built with hellforge-mod.json)\n", hf05_count);
-    tab_print(3, "* Native HellForge 0.5+ Format: %d mod(s) (Built with hellforge-mod.json)\n\n", hf05_count);
+    gui_print("   * HellForge 0.5+ Compatible Mods: %d of %d%s\n",
+              hf05_count, compat_count,
+              (hf05_count == compat_count && compat_count > 0) ? " (All up to date)" : "");
+    tab_print(3, "* HellForge 0.5+ Compatible Mods: %d of %d%s\n\n",
+              hf05_count, compat_count,
+              (hf05_count == compat_count && compat_count > 0) ? " (All up to date)" : "");
 
     if (legacy_hf_count > 0) {
-        gui_print("   * Legacy HellForge 0.3 / 0.4 Format: %d mod(s) (Moderate-High Risk):\n", legacy_hf_count);
-        tab_print(3, "* Legacy HellForge 0.3 / 0.4 Format: %d mod(s) (Moderate-High Risk):\n", legacy_hf_count);
+        gui_print("   * Legacy HellForge 0.3 / 0.4 Mods: %d mod(s) (Moderate-High Risk):\n", legacy_hf_count);
+        tab_print(3, "* Legacy HellForge 0.3 / 0.4 Mods: %d mod(s) (Moderate-High Risk):\n", legacy_hf_count);
         for (int i = 0; i < compat_count; i++) {
             ModCompatInfo *m = compat_list + i;
             if (m->has_manifest &&
@@ -1388,17 +1472,17 @@ void print_compat_summary(void) {
     }
 
     if (raw_vanilla_count > 0) {
-        gui_print("   * Raw Vanilla .patch_ Mods (No hellforge-mod.json): %d mod(s) (Pre/Post-EAC Mixed Risk):\n",
+        gui_print("   * Legacy Vanilla .patch_ Mods (No HellForge manifest): %d mod(s) (Mixed Risk):\n",
                   raw_vanilla_count);
-        tab_print(3, "* Raw Vanilla .patch_ Mods (No hellforge-mod.json): %d mod(s) (Pre/Post-EAC Mixed Risk):\n",
+        tab_print(3, "* Legacy Vanilla .patch_ Mods (No HellForge manifest): %d mod(s) (Mixed Risk):\n",
                   raw_vanilla_count);
         int shown = 0;
         for (int i = 0; i < compat_count; i++) {
             ModCompatInfo *m = compat_list + i;
             if (!m->has_manifest && m->has_patch) {
                 const char *risk_note = m->non_manifest_patches
-                    ? "[Edits core entity/gameplay archives - high crash risk if built for post-EAC retail]"
-                    : "[Manifest/cosmetic patch only - usually works in HF 0.5]";
+                    ? "[Edits core gameplay files - high crash risk if built for post-EAC retail]"
+                    : "[Cosmetic/manifest patch only - usually works in HF 0.5]";
                 if (shown < 15) gui_print("       - %s %s\n", m->mod_source, risk_note);
                 tab_print(3, "    - %s %s\n", m->mod_source, risk_note);
                 shown++;
@@ -1406,47 +1490,34 @@ void print_compat_summary(void) {
         }
         if (shown > 15) gui_print("       ... and %d more raw .patch_ mod(s)\n", shown - 15);
     } else {
-        gui_print("   * Raw Vanilla .patch_ Mods: 0 found (All scanned mods include HellForge manifests).\n");
-        tab_print(3, "* Raw Vanilla .patch_ Mods: 0 found (All scanned mods include HellForge manifests).\n");
+        gui_print("   * Legacy Vanilla .patch_ Mods: 0 found (All active mods use modern HellForge manifests).\n");
+        tab_print(3, "* Legacy Vanilla .patch_ Mods: 0 found (All active mods use modern HellForge manifests).\n");
     }
 }
 void analyze_load_order(const char *hellforge_root) {
-    char sessions_search[MAX_PATH];
-    snprintf(sessions_search, sizeof(sessions_search), "%s\\logs\\sessions\\*", hellforge_root);
-
-    WIN32_FIND_DATAA fd;
-    HANDLE hFind = FindFirstFileA(sessions_search, &fd);
-    if (hFind == INVALID_HANDLE_VALUE) { print_layman_summary(0); return; }
-
-    FILETIME newest_time = {0, 0};
     char newest_folder[MAX_PATH] = {0};
-    do {
-        if (*fd.cFileName == '.') continue;
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && CompareFileTime(&fd.ftLastWriteTime, &newest_time) > 0) {
-            newest_time = fd.ftLastWriteTime;
-            strncpy(newest_folder, fd.cFileName, MAX_PATH - 1);
-            *(newest_folder + MAX_PATH - 1) = '\0';
-        }
-    } while (FindNextFileA(hFind, &fd));
-    FindClose(hFind);
-
-    if (*newest_folder == '\0') { print_layman_summary(0); return; }
+    if (!find_newest_session_dir(hellforge_root, newest_folder, sizeof(newest_folder))) {
+        print_layman_summary(0);
+        return;
+    }
 
     char result_path[MAX_PATH];
-    snprintf(result_path, sizeof(result_path), "%s\\logs\\sessions\\%s\\result.json", hellforge_root, newest_folder);
+    snprintf(result_path, sizeof(result_path), "%s%clogs%csessions%c%s%cresult.json",
+             hellforge_root, PATH_SEP, PATH_SEP, PATH_SEP, newest_folder, PATH_SEP);
 
     FILE *f = fopen(result_path, "r");
     if (!f) {
-        gui_print("\n--- Session Load Order Check ---\nNo result.json found yet. Launch HellForge once to generate a session load order.\n");
+        gui_print("\n--- Last Launched Game Session ---\nNo result.json found yet. Launch Helldivers 2 via HellForge once to generate a session list.\n");
         print_layman_summary(0);
         return;
     }
 
     int in_loaded_array = 0, in_problems_array = 0;
-    int has_bundled_vp = 0, has_megapack_vp = 0, using_modpack = 0, active_idx = 0;
+    int has_bundled_vp = 0, has_megapack_vp = 0, using_modpack = 0;
+    int pack_group_count = 0, individual_mod_count = 0;
+    char individual_list[MAX_ENTRIES][MAX_STR];
     char line[LINE_BUF];
 
-    gui_print("\n--- Current Session Active Entries (From result.json) ---\n");
     while (fgets(line, sizeof(line), f)) {
         if (strstr(line, "\"loaded\""))   { in_loaded_array = 1; in_problems_array = 0; continue; }
         if (strstr(line, "\"problems\"")) { in_loaded_array = 0; in_problems_array = 1; continue; }
@@ -1459,12 +1530,20 @@ void analyze_load_order(const char *hellforge_root) {
                 char *q2 = strchr(q1 + 1, '"');
                 if (q2 && (q2 - q1 - 1) > 0 && (q2 - q1 - 1) < MAX_STR) {
                     char parsed_id[MAX_STR] = {0};
-                    strncpy(parsed_id, q1 + 1, q2 - q1 - 1);
+                    strncpy(parsed_id, q1 + 1, (size_t)(q2 - q1 - 1));
                     if (is_hellforge_builtin(parsed_id)) continue;
-                    if (_strnicmp(parsed_id, "pack.", 5) == 0) using_modpack = 1;
-                    if (_stricmp(parsed_id, "vanilla-plus") == 0) has_bundled_vp = 1;
-                    if (stristr_contains(parsed_id, "megapack")) has_megapack_vp = 1;
-                    gui_print("  %2d. %s\n", ++active_idx, parsed_id);
+                    if (hf_strnicmp(parsed_id, "pack.", 5) == 0) {
+                        using_modpack = 1;
+                        pack_group_count++;
+                    } else {
+                        if (hf_stricmp(parsed_id, "vanilla-plus") == 0) has_bundled_vp = 1;
+                        if (stristr_contains(parsed_id, "megapack")) has_megapack_vp = 1;
+                        if (individual_mod_count < MAX_ENTRIES) {
+                            strncpy(individual_list[individual_mod_count], parsed_id, MAX_STR - 1);
+                            individual_list[individual_mod_count][MAX_STR - 1] = '\0';
+                            individual_mod_count++;
+                        }
+                    }
                 }
             }
         } else if (in_problems_array) {
@@ -1477,6 +1556,12 @@ void analyze_load_order(const char *hellforge_root) {
         }
     }
     fclose(f);
+
+    gui_print("\n--- Last Launched Game Session (%d Modpack Group(s) + %d Individual Mod(s)) ---\n",
+              pack_group_count, individual_mod_count);
+    for (int i = 0; i < individual_mod_count; i++) {
+        gui_print("  %2d. %s\n", i + 1, individual_list[i]);
+    }
 
     if (has_bundled_vp && has_megapack_vp) {
         gui_print("  [PACK OVERLAP] Both bundled 'vanilla-plus' and a Vanilla Plus Megapack are active.\n"
@@ -1497,7 +1582,7 @@ void print_layman_summary(int using_modpack) {
 
     gui_print("1. DUPLICATE MOD CHECK (WILL HELLFORGE BLOCK ANY MODS?)\n");
     if (dup_id_count == 0) {
-        gui_print("   * Good news: 0 duplicate mod IDs were found across %d scanned mod manifest(s).\n", id_count);
+        gui_print("   * Good news: 0 duplicate mod IDs found across %d mod(s).\n", id_count);
         gui_print("   * HellForge will not refuse or block any of your mods due to duplicate IDs.\n\n");
     } else {
         gui_print("   * Action needed: %d duplicate mod ID(s) were found (see [ID CONFLICT] paths above).\n", dup_id_count);
@@ -1512,7 +1597,7 @@ void print_layman_summary(int using_modpack) {
         for (int i = 0; i < patch_count; i++) {
             int seen = 0;
             for (int u = 0; u < unique_hash_count; u++) {
-                if (_stricmp(unique_hashes + (u * MAX_STR), (patch_files + i)->key) == 0) { seen = 1; break; }
+                if (hf_stricmp(unique_hashes + (u * MAX_STR), (patch_files + i)->key) == 0) { seen = 1; break; }
             }
             if (!seen && unique_hash_count < MAX_ENTRIES) {
                 char *dst = unique_hashes + (unique_hash_count * MAX_STR);
@@ -1526,36 +1611,36 @@ void print_layman_summary(int using_modpack) {
             char *cur_hash = unique_hashes + (u * MAX_STR);
             int touching_mods = 0;
             for (int i = 0; i < patch_count; i++) {
-                if (_stricmp((patch_files + i)->key, cur_hash) == 0) touching_mods++;
+                if (hf_stricmp((patch_files + i)->key, cur_hash) == 0) touching_mods++;
             }
             if (touching_mods >= 2) {
-                if (_stricmp(cur_hash, "9ba626afa44a3aa3") == 0) {
+                if (hf_stricmp(cur_hash, "9ba626afa44a3aa3") == 0) {
                     manifest_mod_count = touching_mods;
                 } else {
                     real_overlap_count++;
                     const char *friendly_name = lookup_archive_label(cur_hash);
                     if (friendly_name) {
-                        gui_print("   * [REAL OVERLAP] Archive '%s' [%s] is modified by %d mods:\n",
+                        gui_print("   * [PRIORITY NOTE] Archive '%s' [%s] is shared by %d mods:\n",
                                   cur_hash, friendly_name, touching_mods);
-                        tab_print(1, "* [REAL OVERLAP] Archive '%s' [%s] is modified by %d mods:\n",
+                        tab_print(1, "* [PRIORITY NOTE] Archive '%s' [%s] is shared by %d mods:\n",
                                   cur_hash, friendly_name, touching_mods);
                     } else {
-                        gui_print("   * [REAL OVERLAP] Game Archive '%s' is modified by %d mods:\n",
+                        gui_print("   * [PRIORITY NOTE] Game Archive '%s' is shared by %d mods:\n",
                                   cur_hash, touching_mods);
-                        tab_print(1, "* [REAL OVERLAP] Game Archive '%s' is modified by %d mods:\n",
+                        tab_print(1, "* [PRIORITY NOTE] Game Archive '%s' is shared by %d mods:\n",
                                   cur_hash, touching_mods);
                     }
                     int shown = 0;
                     for (int i = 0; i < patch_count; i++) {
-                        if (_stricmp((patch_files + i)->key, cur_hash) == 0) {
+                        if (hf_stricmp((patch_files + i)->key, cur_hash) == 0) {
                             if (shown < 12) {
-                                gui_print("       - %s\n         Location: %s\\%s\n",
+                                gui_print("       - %s\n         Location: %s%c%s\n",
                                           (patch_files + i)->mod_source, (patch_files + i)->source_dir,
-                                          (patch_files + i)->mod_source);
+                                          PATH_SEP, (patch_files + i)->mod_source);
                             }
-                            tab_print(1, "    - %s\n      Location: %s\\%s\n",
+                            tab_print(1, "    - %s\n      Location: %s%c%s\n",
                                       (patch_files + i)->mod_source, (patch_files + i)->source_dir,
-                                      (patch_files + i)->mod_source);
+                                      PATH_SEP, (patch_files + i)->mod_source);
                             shown++;
                         }
                     }
@@ -1573,23 +1658,23 @@ void print_layman_summary(int using_modpack) {
     }
 
     if (manifest_mod_count >= 2) {
-        gui_print("   * [INFO] %d active mods touch the Core Game Manifest ('9ba626afa44a3aa3') in %s.\n",
-                  manifest_mod_count, active_scan_dir);
+        gui_print("   * [INFO] %d active mods touch the Core Game Manifest ('9ba626afa44a3aa3').\n",
+                  manifest_mod_count);
         gui_print("     This is normal for weapon, audio, and armor replacers - HellForge merges\n");
         gui_print("     independent entries automatically unless two mods replace the exact same item.\n");
-        tab_print(1, "* [INFO] %d active mods touch the Core Game Manifest ('9ba626afa44a3aa3') in %s.\n"
+        tab_print(1, "* [INFO] %d active mods touch the Core Game Manifest ('9ba626afa44a3aa3').\n"
                      "  HellForge merges independent entries automatically unless two mods replace the exact same item.\n",
-                  manifest_mod_count, active_scan_dir);
+                  manifest_mod_count);
     }
 
     if (real_overlap_count == 0) {
-        gui_print("   * Good news: 0 direct asset/gameplay archive conflicts were found.\n\n");
+        gui_print("   * Good news: 0 shared gameplay/asset archive overlaps were found.\n\n");
         if (dup_id_count == 0 && runtime_warning_count == 0 && problem_id_count == 0) {
-            tab_print(1, "Good news: 0 direct asset archive conflicts or duplicate IDs were found.\n");
+            tab_print(1, "Good news: 0 shared asset archive overlaps or duplicate IDs were found.\n");
         }
     } else {
-        gui_print("   * What this means: %d specific game archive(s) are shared by multiple mods.\n", real_overlap_count);
-        gui_print("     Use the Recommended Mod Order below so your preferred mod sits higher and wins.\n\n");
+        gui_print("   * Summary: %d game archive(s) are shared by multiple mods.\n", real_overlap_count);
+        gui_print("     Follow the Recommended Mod Order below so your preferred mod sits higher and wins.\n\n");
     }
 
     gui_print("3. RECOMMENDED MOD ORDER (TOP = WINS, BOTTOM = LOADS FIRST)\n");
@@ -1613,7 +1698,7 @@ void print_layman_summary(int using_modpack) {
             if (is_hellforge_builtin(src)) continue;
             int exists = 0;
             for (int k = 0; k < all_mod_count; k++) {
-                if (_stricmp((all_mods + k)->id, src) == 0) { exists = 1; break; }
+                if (hf_stricmp((all_mods + k)->id, src) == 0) { exists = 1; break; }
             }
             if (!exists && all_mod_count < MAX_ENTRIES) {
                 LoadOrderItem *dst = all_mods + all_mod_count;
@@ -1627,7 +1712,7 @@ void print_layman_summary(int using_modpack) {
             LoadOrderItem *item = all_mods + k;
             int p_hits = 0;
             for (int p = 0; p < patch_count; p++) {
-                if (_stricmp((patch_files + p)->mod_source, item->id) == 0) p_hits++;
+                if (hf_stricmp((patch_files + p)->mod_source, item->id) == 0) p_hits++;
             }
             item->patch_hits = p_hits;
             item->priority_tier = classify_mod_tier(item->id, p_hits);
@@ -1660,13 +1745,12 @@ void print_layman_summary(int using_modpack) {
 
 /* ============================================================================
  * SECTION 1200: CLIPBOARD COPY & SAVE REPORT (.TXT) HELPERS
- * Places the full plain-English report onto the Windows clipboard when the
- * user clicks "Copy", or writes a version-tagged .txt report via the native
- * Windows Save File dialog when the user clicks "Save .txt".
+ * Copies the full plain-English report to the Windows or Linux GTK clipboard,
+ * or saves a version-tagged .txt report using the native OS file dialog.
  * ============================================================================ */
-void copy_results_to_clipboard(HWND hwnd) {
+#ifdef _WIN32
+void copy_results_to_clipboard(UI_WINDOW hwnd) {
     if (output_len == 0) return;
-
     if (!OpenClipboard(hwnd)) return;
     EmptyClipboard();
 
@@ -1686,7 +1770,7 @@ void copy_results_to_clipboard(HWND hwnd) {
                 "HellForge Mod Conflict Tool", MB_OK | MB_ICONINFORMATION);
 }
 
-void save_report_to_file(HWND hwnd) {
+void save_report_to_file(UI_WINDOW hwnd) {
     if (output_len == 0) {
         MessageBoxA(hwnd, "Run a scan first before saving a report.",
                     "HellForge Mod Conflict Tool", MB_OK | MB_ICONINFORMATION);
@@ -1715,15 +1799,69 @@ void save_report_to_file(HWND hwnd) {
         }
     }
 }
+#else
+void show_gtk_info(GtkWidget *parent, const char *msg) {
+    GtkWidget *dlg = gtk_message_dialog_new(GTK_WINDOW(parent),
+        GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO, GTK_BUTTONS_OK, "%s", msg);
+    gtk_window_set_title(GTK_WINDOW(dlg), "HellForge Mod Conflict Tool");
+    gtk_dialog_run(GTK_DIALOG(dlg));
+    gtk_widget_destroy(dlg);
+}
 
+void copy_results_to_clipboard(UI_WINDOW hwnd) {
+    if (output_len == 0) return;
+    GtkClipboard *cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    gtk_clipboard_set_text(cb, output_buffer, (gint)output_len);
+    show_gtk_info(hwnd, "Full scan report copied to clipboard.");
+}
+
+void save_report_to_file(UI_WINDOW hwnd) {
+    if (output_len == 0) {
+        show_gtk_info(hwnd, "Run a scan first before saving a report.");
+        return;
+    }
+
+    char default_name[MAX_PATH];
+    snprintf(default_name, sizeof(default_name), "HFMCT_v%s_Scan_Report.txt", APP_VERSION);
+
+    GtkWidget *dlg = gtk_file_chooser_dialog_new("Save Scan Report",
+        GTK_WINDOW(hwnd), GTK_FILE_CHOOSER_ACTION_SAVE,
+        "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+    gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dlg), TRUE);
+    gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dlg), default_name);
+
+    if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT) {
+        char *filename = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dlg));
+        if (filename) {
+            FILE *f = fopen(filename, "wb");
+            if (f) {
+                fwrite(output_buffer, 1, output_len, f);
+                fclose(f);
+                show_gtk_info(hwnd, "Scan report saved successfully.");
+            }
+            g_free(filename);
+        }
+    }
+    gtk_widget_destroy(dlg);
+}
+#endif
 /* ============================================================================
  * SECTION 1300: MASTER SCAN CONTROLLER (TRIGGERED BY "SCAN" BUTTON)
  * Resets previous results and all 5 sidebar tab buffers, scans active mods
- * for asset overlaps while checking ALL mod manifests (including disabled/
- * refused mods) to catch duplicate IDs like pack.pack, lists skipped inactive
- * files by name/path, and refreshes the HellForge dark UI.
+ * across Windows and Linux, checks all manifests for duplicate/problem IDs,
+ * lists skipped inactive mods, and prints an action-first plain-English recap.
  * ============================================================================ */
-void run_conflict_scan(HWND hwnd, const char *selected_path) {
+int dir_exists(const char *path) {
+#ifdef _WIN32
+    DWORD attr = GetFileAttributesA(path);
+    return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY));
+#else
+    struct stat st;
+    return (stat(path, &st) == 0 && S_ISDIR(st.st_mode));
+#endif
+}
+
+void run_conflict_scan(UI_WINDOW hwnd, const char *selected_path) {
     id_count              = 0;
     patch_count           = 0;
     compat_count          = 0;
@@ -1743,7 +1881,7 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
     }
 
     if (!selected_path || *selected_path == '\0') {
-        SetWindowTextA(hEditOutput, "Please select a folder first using the Browse button.");
+        switch_active_tab(hwnd, 0);
         return;
     }
 
@@ -1751,24 +1889,23 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
     strncpy(clean_path, selected_path, MAX_PATH - 1);
     clean_path[MAX_PATH - 1] = '\0';
     size_t plen = strlen(clean_path);
-    if (plen > 3 && clean_path[plen - 1] == '\\') {
-        clean_path[plen - 1] = '\0';
+    while (plen > 3 && (clean_path[plen - 1] == '\\' || clean_path[plen - 1] == '/')) {
+        clean_path[--plen] = '\0';
     }
 
     char hellforge_root[MAX_PATH], target_mods_dir[MAX_PATH], sub_mods[MAX_PATH];
-    snprintf(sub_mods, sizeof(sub_mods), "%s\\mods", clean_path);
+    snprintf(sub_mods, sizeof(sub_mods), "%s%cmods", clean_path, PATH_SEP);
 
-    DWORD attr = GetFileAttributesA(sub_mods);
-    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+    if (dir_exists(sub_mods)) {
         strncpy(hellforge_root, clean_path, MAX_PATH - 1);
         strncpy(target_mods_dir, sub_mods, MAX_PATH - 1);
     } else {
         strncpy(target_mods_dir, clean_path, MAX_PATH - 1);
         strncpy(hellforge_root, clean_path, MAX_PATH - 1);
         char check_logs[MAX_PATH];
-        snprintf(check_logs, sizeof(check_logs), "%s\\logs", hellforge_root);
-        if (GetFileAttributesA(check_logs) == INVALID_FILE_ATTRIBUTES) {
-            char *last_slash = strrchr(hellforge_root, '\\');
+        snprintf(check_logs, sizeof(check_logs), "%s%clogs", hellforge_root, PATH_SEP);
+        if (!dir_exists(check_logs)) {
+            char *last_slash = strrchr(hellforge_root, PATH_SEP);
             if (last_slash && (last_slash - hellforge_root) > 2) *last_slash = '\0';
         }
     }
@@ -1781,12 +1918,7 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
     init_hd2sdk_hashlists();
     load_active_mod_whitelist(hellforge_root);
 
-    char search_pattern[MAX_PATH];
-    snprintf(search_pattern, sizeof(search_pattern), "%s\\*", target_mods_dir);
-
-    WIN32_FIND_DATAA fd;
-    HANDLE hFind = FindFirstFileA(search_pattern, &fd);
-    if (hFind == INVALID_HANDLE_VALUE) {
+    if (!dir_exists(target_mods_dir)) {
         gui_print("Error: Could not open directory:\n%s\n", target_mods_dir);
         switch_active_tab(hwnd, 4);
         return;
@@ -1794,68 +1926,91 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
 
     gui_print("=== Scanning Active Mods in: %s ===\n", target_mods_dir);
     if (active_filter_enabled) {
-        gui_print("Filter: Active HellForge mods only for asset overlaps (%d active session entries loaded).\n"
-                  "        (Note: HellForge's UI count also includes built-in mods & virtual modpack wrappers;\n"
-                  "         all mod manifests are still checked for duplicate/problem IDs like pack.pack.)\n\n",
-                  active_token_count);
+        gui_print("Scanning: Only your active mods (plus checking all files for duplicate IDs).\n\n");
     } else {
-        gui_print("Filter: No active session/config filter found; scanning all non-built-in mods.\n\n");
+        gui_print("Scanning: All non-built-in mods in folder (no prior launch filter found).\n\n");
     }
 
-    do {
-        if (*fd.cFileName == '.') continue;
-        if (is_hellforge_builtin(fd.cFileName)) continue;
+#ifdef _WIN32
+    char search_pattern[MAX_PATH];
+    snprintf(search_pattern, sizeof(search_pattern), "%s\\*", target_mods_dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE hFind = FindFirstFileA(search_pattern, &fd);
+    if (hFind != INVALID_HANDLE_VALUE) {
+        do {
+            if (*fd.cFileName == '.' || is_hellforge_builtin(fd.cFileName)) continue;
+            int is_active = is_mod_toggled_active(fd.cFileName, NULL);
+            if (!is_active) { track_skipped_mod(fd.cFileName); scan_manifest_only = 1; }
+            else scan_manifest_only = 0;
 
-        int is_active = is_mod_toggled_active(fd.cFileName, NULL);
-        if (!is_active) {
-            track_skipped_mod(fd.cFileName);
-            scan_manifest_only = 1;
-        } else {
-            scan_manifest_only = 0;
-        }
+            char item_path[MAX_PATH];
+            snprintf(item_path, sizeof(item_path), "%s\\%s", target_mods_dir, fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                scan_directory(item_path, fd.cFileName);
+            } else {
+                size_t len = strlen(fd.cFileName);
+                if (len > 4 && hf_stricmp(fd.cFileName + len - 4, ".zip") == 0) {
+                    scan_zip_archive(item_path, fd.cFileName);
+                }
+            }
+        } while (FindNextFileA(hFind, &fd));
+        FindClose(hFind);
+    }
+#else
+    DIR *d = opendir(target_mods_dir);
+    if (d) {
+        struct dirent *ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (ent->d_name[0] == '.' || is_hellforge_builtin(ent->d_name)) continue;
+            int is_active = is_mod_toggled_active(ent->d_name, NULL);
+            if (!is_active) { track_skipped_mod(ent->d_name); scan_manifest_only = 1; }
+            else scan_manifest_only = 0;
 
-        char item_path[MAX_PATH];
-        snprintf(item_path, sizeof(item_path), "%s\\%s", target_mods_dir, fd.cFileName);
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            scan_directory(item_path, fd.cFileName);
-        } else {
-            size_t len = strlen(fd.cFileName);
-            if (len > 4 && _stricmp(fd.cFileName + len - 4, ".zip") == 0) {
-                scan_zip_archive(item_path, fd.cFileName);
+            char item_path[MAX_PATH];
+            snprintf(item_path, sizeof(item_path), "%s/%s", target_mods_dir, ent->d_name);
+            struct stat st;
+            if (stat(item_path, &st) == 0 && S_ISDIR(st.st_mode)) {
+                scan_directory(item_path, ent->d_name);
+            } else {
+                size_t len = strlen(ent->d_name);
+                if (len > 4 && hf_stricmp(ent->d_name + len - 4, ".zip") == 0) {
+                    scan_zip_archive(item_path, ent->d_name);
+                }
             }
         }
-    } while (FindNextFileA(hFind, &fd));
-    FindClose(hFind);
+        closedir(d);
+    }
+#endif
     scan_manifest_only = 0;
     if (skipped_inactive_count > 0) {
-        gui_print("Skipped asset overlap scanning for %d inactive/unlaunched mod(s) in %s:\n",
+        gui_print("Skipped %d inactive/unlaunched mod(s) in %s:\n",
                   skipped_inactive_count, target_mods_dir);
         tab_print(0, "=== SKIPPED INACTIVE / UNLAUNCHED MODS (%d) ===\n", skipped_inactive_count);
         for (int s = 0; s < skipped_inactive_count; s++) {
-            gui_print("   - %s\n     Location: %s\\%s\n",
-                      skipped_mods[s], target_mods_dir, skipped_mods[s]);
-            tab_print(0, "  - %s\n    Location: %s\\%s\n",
-                      skipped_mods[s], target_mods_dir, skipped_mods[s]);
+            gui_print("   - %s\n     Location: %s%c%s\n",
+                      skipped_mods[s], target_mods_dir, PATH_SEP, skipped_mods[s]);
+            tab_print(0, "  - %s\n    Location: %s%c%s\n",
+                      skipped_mods[s], target_mods_dir, PATH_SEP, skipped_mods[s]);
         }
-        gui_print("   (Note: Mods toggled ON in HellForge after your last game launch won't appear in\n"
-                  "    result.json until you launch Helldivers 2 once via HellForge.)\n\n");
+        gui_print("   (Note: Mods switched ON after your last game launch appear once you launch Helldivers 2.)\n\n");
         tab_print(0, "\n");
     }
     if (conflict_count == 0) {
-        gui_print("No duplicate mod IDs or direct asset overlaps detected among active mods.\n");
+        gui_print("No duplicate mod IDs or shared archive overlaps detected among active mods.\n");
     }
 
     scan_latest_session_log(hellforge_root);
     analyze_load_order(hellforge_root);
 
-    int active_manifest_mods = 0;
-    int raw_patch_only_mods = 0;
+    int active_manifest_mods = 0, raw_patch_only_mods = 0;
     for (int i = 0; i < compat_count; i++) {
         if ((compat_list + i)->has_manifest) active_manifest_mods++;
         else if ((compat_list + i)->has_patch) raw_patch_only_mods++;
     }
     int other_mods = compat_count - active_manifest_mods - raw_patch_only_mods;
     if (other_mods < 0) other_mods = 0;
+
+    int hard_errors = dup_id_count + runtime_warning_count + problem_id_count;
 
     gui_print("\n====================================================================\n");
     gui_print("  SCAN COMPLETE (PLAIN-ENGLISH RECAP)\n");
@@ -1865,90 +2020,58 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
 
     for (int pass = 0; pass < 2; pass++) {
         if (pass == 0) {
-            gui_print("   * Scanned %d active mod archive(s)/folder(s) (plus %d total manifest IDs checked):\n",
-                      compat_count, id_count);
-            gui_print("       - %d active mod(s) with a HellForge manifest (hellforge-mod.json)\n", active_manifest_mods);
-            gui_print("       - %d raw .patch_ mod(s) without a HellForge manifest\n", raw_patch_only_mods);
-            if (other_mods > 0) {
-                gui_print("       - %d script/data/other folder(s) without a manifest or .patch_ file\n", other_mods);
-            }
-            gui_print("   * Inspected %d binary .patch_ game archive target(s) across active mods.\n", patch_count);
+            gui_print("   * Checked %d game data file(s) across %d active mod(s):\n", patch_count, compat_count);
+            gui_print("       - %d modern HellForge mod(s) (hellforge-mod.json)\n", active_manifest_mods);
+            if (raw_patch_only_mods > 0) gui_print("       - %d legacy .patch_ mod(s)\n", raw_patch_only_mods);
+            if (other_mods > 0) gui_print("       - %d script/data folder(s)\n", other_mods);
         } else {
-            tab_print(0, "* Scanned %d active mod archive(s)/folder(s) (plus %d total manifest IDs checked):\n",
-                      compat_count, id_count);
-            tab_print(0, "    - %d active mod(s) with a HellForge manifest (hellforge-mod.json)\n", active_manifest_mods);
-            tab_print(0, "    - %d raw .patch_ mod(s) without a HellForge manifest\n", raw_patch_only_mods);
-            if (other_mods > 0) {
-                tab_print(0, "    - %d script/data/other folder(s) without a manifest or .patch_ file\n", other_mods);
-            }
-            tab_print(0, "* Inspected %d binary .patch_ game archive target(s) across active mods.\n\n", patch_count);
+            tab_print(0, "* Checked %d game data file(s) across %d active mod(s):\n", patch_count, compat_count);
+            tab_print(0, "    - %d modern HellForge mod(s) (hellforge-mod.json)\n", active_manifest_mods);
+            if (raw_patch_only_mods > 0) tab_print(0, "    - %d legacy .patch_ mod(s)\n", raw_patch_only_mods);
+            if (other_mods > 0) tab_print(0, "    - %d script/data folder(s)\n", other_mods);
+            tab_print(0, "\n");
         }
     }
 
-    if (conflict_count == 0) {
-        gui_print("   * Result: 0 conflicts, duplicate IDs, or runtime errors were flagged.\n");
-        tab_print(0, "* Result: 0 conflicts, duplicate IDs, or runtime errors were flagged.\n  Your active mod setup is clean and ready to play!\n");
+    if (hard_errors == 0 && asset_overlap_count == 0) {
+        gui_print("   * Status: Ready to play - 0 errors or overlaps found.\n");
+        tab_print(0, "* Status: Ready to play - 0 errors or overlaps found.\n");
+    } else if (hard_errors == 0) {
+        gui_print("   * Status: Ready to play - 0 errors found (%d load-order priority note(s); follow Section 3).\n",
+                  asset_overlap_count);
+        tab_print(0, "* Status: Ready to play - 0 errors found (%d load-order priority note(s); click '03 LOAD ORDER').\n",
+                  asset_overlap_count);
     } else {
-        gui_print("   * Result: %d issue(s) flagged:\n", conflict_count);
-        gui_print("       - %d duplicate mod ID(s)\n", dup_id_count);
-        gui_print("       - %d direct asset archive overlap(s)", asset_overlap_count);
-        tab_print(0, "* Result: %d issue(s) flagged:\n", conflict_count);
-        tab_print(0, "    - %d duplicate mod ID(s)\n", dup_id_count);
-        tab_print(0, "    - %d direct asset archive overlap(s)", asset_overlap_count);
-        if (asset_overlap_count > 0) {
-            gui_print(":\n");
-            tab_print(0, ":\n");
-            char *listed = (char *)calloc((size_t)MAX_ENTRIES, MAX_STR);
-            int listed_cnt = 0;
-            if (listed) {
-                for (int i = 0; i < patch_count; i++) {
-                    const char *h = (patch_files + i)->key;
-                    if (_stricmp(h, "9ba626afa44a3aa3") == 0) continue;
-                    int seen = 0;
-                    for (int u = 0; u < listed_cnt; u++) {
-                        if (_stricmp(listed + (u * MAX_STR), h) == 0) { seen = 1; break; }
-                    }
-                    if (seen) continue;
-                    int hits = 0;
-                    for (int j = 0; j < patch_count; j++) {
-                        if (_stricmp((patch_files + j)->key, h) == 0) hits++;
-                    }
-                    if (hits >= 2 && listed_cnt < MAX_ENTRIES) {
-                        strncpy(listed + (listed_cnt * MAX_STR), h, MAX_STR - 1);
-                        *(listed + (listed_cnt * MAX_STR) + MAX_STR - 1) = '\0';
-                        listed_cnt++;
-                        const char *lbl = lookup_archive_label(h);
-                        if (lbl) {
-                            gui_print("           * Archive '%s' [%s] (%d mods)\n", h, lbl, hits);
-                            tab_print(0, "        * Archive '%s' [%s] (%d mods)\n", h, lbl, hits);
-                        } else {
-                            gui_print("           * Archive '%s' (%d mods)\n", h, hits);
-                            tab_print(0, "        * Archive '%s' (%d mods)\n", h, hits);
-                        }
-                    }
-                }
-                free(listed);
-            }
-        } else {
-            gui_print("\n");
-            tab_print(0, "\n");
-        }
-        gui_print("       - %d runtime/load warning(s) (see Section 2 & logs above for full paths)\n",
-                  runtime_warning_count);
-        tab_print(0, "    - %d runtime/load warning(s) (click '02 OVERLAPS' on the left for full paths)\n",
-                  runtime_warning_count);
+        gui_print("   * Status: Action needed - %d blocking error(s)/warning(s) and %d priority note(s) found.\n",
+                  hard_errors, asset_overlap_count);
+        tab_print(0, "* Status: Action needed - %d blocking error(s)/warning(s) and %d priority note(s) found.\n",
+                  hard_errors, asset_overlap_count);
     }
+
+#ifndef _WIN32
+    if (gCardVals[0]) {
+        char b0[32], b1[32], b2[32], b3[32];
+        snprintf(b0, sizeof(b0), "%d", compat_count);
+        snprintf(b1, sizeof(b1), "%d", dup_id_count);
+        snprintf(b2, sizeof(b2), "%d", asset_overlap_count);
+        snprintf(b3, sizeof(b3), "%d", runtime_warning_count);
+        gtk_label_set_text(GTK_LABEL(gCardVals[0]), b0);
+        gtk_label_set_text(GTK_LABEL(gCardVals[1]), b1);
+        gtk_label_set_text(GTK_LABEL(gCardVals[2]), b2);
+        gtk_label_set_text(GTK_LABEL(gCardVals[3]), b3);
+    }
+#endif
 
     scan_completed = 1;
     switch_active_tab(hwnd, 0);
 }
 
 /* ============================================================================
- * SECTION 1400: HELLFORGE NATIVE DARK UI & OWNER-DRAW WINDOW PROC
- * Renders the HellForge obsidian/slate panels, three-line sidebar header,
- * color-coded diagnostic metric cards, borderless HellForge-style left
- * navigation items, thin-bordered action buttons, and DWM dark title bar.
+ * SECTION 1400: DUAL-PLATFORM DARK UI (WIN32 & LINUX GTK3)
+ * Renders the HellForge obsidian/slate panels with capitalized white "HELL"
+ * and red "FORGE 0.5.0" sidebar branding on both Windows Win32 and Linux GTK3.
  * ============================================================================ */
+#ifdef _WIN32
 void browse_for_folder(HWND hwnd) {
     BROWSEINFOA bi = {0};
     bi.hwndOwner = hwnd;
@@ -1988,12 +2111,10 @@ void paint_hellforge_backdrop(HWND hwnd, HDC hdc_screen) {
     HBITMAP hBmp = CreateCompatibleBitmap(hdc_screen, w, h);
     HGDIOBJ oldBmp = SelectObject(hdc, hBmp);
 
-    /* 1. Deep Obsidian Base Canvas */
     HBRUSH hBase = CreateSolidBrush(RGB(12, 13, 16));
     FillRect(hdc, &rc, hBase);
     DeleteObject(hBase);
 
-    /* 2. Left HellForge Navigation Sidebar Panel */
     RECT rcSide = { 0, 0, 192, h };
     draw_panel_box(hdc, rcSide, RGB(18, 20, 25), RGB(34, 38, 46));
 
@@ -2005,10 +2126,14 @@ void paint_hellforge_backdrop(HWND hwnd, HDC hdc_screen) {
                                DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI");
     SetBkMode(hdc, TRANSPARENT);
 
-    /* Three-line HellForge 0.5.0 Header */
+    /* Two-Tone Capitalized Header: White "HELL" + Red "FORGE 0.5.0" */
     HGDIOBJ oldF = SelectObject(hdc, hBrand);
+    SIZE szHell = {0};
+    GetTextExtentPoint32A(hdc, "HELL", 4, &szHell);
+    SetTextColor(hdc, RGB(255, 255, 255));
+    TextOutA(hdc, 20, 18, "HELL", 4);
     SetTextColor(hdc, RGB(232, 76, 61));
-    TextOutA(hdc, 20, 18, "HellForge 0.5.0", 15);
+    TextOutA(hdc, 20 + szHell.cx, 18, "FORGE 0.5.0", 11);
 
     SelectObject(hdc, hSub);
     SetTextColor(hdc, RGB(205, 210, 220));
@@ -2019,25 +2144,22 @@ void paint_hellforge_backdrop(HWND hwnd, HDC hdc_screen) {
     SetTextColor(hdc, RGB(130, 138, 150));
     TextOutA(hdc, 20, 57, ver_line, (int)strlen(ver_line));
 
-    /* Bottom Sidebar Status Footer (HellForge style) */
     SetTextColor(hdc, RGB(130, 138, 150));
     TextOutA(hdc, 20, h - 46, "ENGINE", 6);
     SetTextColor(hdc, RGB(210, 215, 224));
     TextOutA(hdc, 20, h - 28, "100% Offline", 12);
 
-    /* 3. Top Path Control Card */
     RECT rcTop = { 206, 12, w - 14, 82 };
     draw_panel_box(hdc, rcTop, RGB(18, 20, 25), RGB(38, 42, 50));
     SetTextColor(hdc, RGB(165, 173, 188));
     TextOutA(hdc, 220, 20, "HELLFORGE FOLDER (ROOT OR \\MODS SUBFOLDER)", 43);
 
-    /* 4. Four Diagnostic Metric Cards */
     int cards_left = 206;
     int cards_w    = w - 14 - cards_left;
     int gap        = 10;
     int card_w     = (cards_w - (gap * (NUM_CARDS - 1))) / NUM_CARDS;
     if (card_w > 80) {
-        const char *titles[NUM_CARDS] = { "ACTIVE MODS", "DUPLICATE IDS", "REAL OVERLAPS", "LOG WARNINGS" };
+        const char *titles[NUM_CARDS] = { "ACTIVE MODS", "DUPLICATE IDS", "PRIORITY NOTES", "LOG WARNINGS" };
         int vals[NUM_CARDS] = { compat_count, dup_id_count, asset_overlap_count, runtime_warning_count };
         COLORREF accents[NUM_CARDS] = {
             RGB(230, 234, 240),
@@ -2074,7 +2196,6 @@ void paint_hellforge_backdrop(HWND hwnd, HDC hdc_screen) {
         DeleteObject(hNum);
     }
 
-    /* 5. Output Frame Border */
     RECT rcOutFrame = { 206, 164, w - 14, h - 14 };
     draw_panel_box(hdc, rcOutFrame, RGB(16, 18, 23), RGB(38, 42, 50));
 
@@ -2099,7 +2220,6 @@ void draw_custom_button(DRAWITEMSTRUCT *dis) {
     int is_primary = (id == ID_BTN_SCAN);
 
     if (is_tab) {
-        /* Borderless HellForge Sidebar Menu Item */
         COLORREF bg = is_active_tab ? RGB(30, 24, 27)
                     : (pressed      ? RGB(26, 29, 36) : RGB(18, 20, 25));
         COLORREF fg = is_active_tab ? RGB(255, 255, 255) : RGB(165, 173, 188);
@@ -2124,7 +2244,6 @@ void draw_custom_button(DRAWITEMSTRUCT *dis) {
         return;
     }
 
-    /* Action Buttons: Simple 1px Border Matching HellForge Lower Buttons */
     COLORREF bg     = is_primary ? (pressed ? RGB(185, 52, 40) : RGB(232, 76, 61))
                                  : (pressed ? RGB(34, 38, 47)  : RGB(22, 25, 31));
     COLORREF border = is_primary ? RGB(245, 105, 92) : RGB(62, 68, 82);
@@ -2156,7 +2275,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                                     ANSI_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                     DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas");
 
-            /* Left Sidebar Tab Buttons (Borderless HellForge Rail) */
             const char *tab_names[NUM_TABS] = {
                 "01 OVERVIEW", "02 OVERLAPS", "03 LOAD ORDER", "04 COMPATIBILITY", "05 FULL REPORT"
             };
@@ -2167,7 +2285,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 SendMessageA(hTab, WM_SETFONT, (WPARAM)hUiFont, TRUE);
             }
 
-            /* Top Path Input & Thin-Bordered Action Buttons (12px inner margin inside rcTop) */
             hEditPath = CreateWindowExA(0, "EDIT", "D:\\HellForge\\mods",
                 WS_VISIBLE | WS_CHILD | ES_AUTOHSCROLL,
                 220, 42, 326, 24, hwnd, (HMENU)ID_EDIT_PATH, NULL, NULL);
@@ -2193,7 +2310,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 858, 39, 76, 28, hwnd, (HMENU)ID_BTN_SAVE, NULL, NULL);
             SendMessageA(hBtnSave, WM_SETFONT, (WPARAM)hUiFont, TRUE);
 
-            /* Dark Monospace Report Output Box */
             hEditOutput = CreateWindowExA(0, "EDIT",
                 "Select your HellForge folder above and click 'Scan for Conflicts'.\r\n"
                 "Use the left navigation rail to switch between Overview, Overlaps, Load Order, Compatibility, and Full Report.",
@@ -2202,7 +2318,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 214, 172, 724, 355, hwnd, (HMENU)ID_EDIT_OUTPUT, NULL, NULL);
             SendMessageA(hEditOutput, WM_SETFONT, (WPARAM)(hMonoFont ? hMonoFont : hUiFont), TRUE);
             SendMessageA(hEditOutput, EM_SETLIMITTEXT, (WPARAM)OUT_BUF_SIZE, 0);
-
             return 0;
         }
 
@@ -2244,29 +2359,21 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 MoveWindow(GetDlgItem(hwnd, ID_BTN_COPY),   w - 174, 39, 64, 28, TRUE);
                 MoveWindow(GetDlgItem(hwnd, ID_BTN_SAVE),   w - 102, 39, 76, 28, TRUE);
                 MoveWindow(hEditOutput, 214, 172, w - 236, h - 194, TRUE);
-
                 InvalidateRect(hwnd, NULL, FALSE);
-                InvalidateRect(GetDlgItem(hwnd, ID_BTN_BROWSE), NULL, FALSE);
-                InvalidateRect(GetDlgItem(hwnd, ID_BTN_SCAN),   NULL, FALSE);
-                InvalidateRect(GetDlgItem(hwnd, ID_BTN_COPY),   NULL, FALSE);
-                InvalidateRect(GetDlgItem(hwnd, ID_BTN_SAVE),   NULL, FALSE);
             }
             return 0;
         }
 
         case WM_COMMAND: {
             int wmId = LOWORD(wParam);
-            if (wmId == ID_BTN_BROWSE) {
-                browse_for_folder(hwnd);
-            } else if (wmId == ID_BTN_SCAN) {
+            if (wmId == ID_BTN_BROWSE) browse_for_folder(hwnd);
+            else if (wmId == ID_BTN_SCAN) {
                 char path[MAX_PATH];
                 GetWindowTextA(hEditPath, path, MAX_PATH);
                 run_conflict_scan(hwnd, path);
-            } else if (wmId == ID_BTN_COPY) {
-                copy_results_to_clipboard(hwnd);
-            } else if (wmId == ID_BTN_SAVE) {
-                save_report_to_file(hwnd);
-            } else if (wmId >= ID_TAB_OVERVIEW && wmId <= ID_TAB_FULL) {
+            } else if (wmId == ID_BTN_COPY) copy_results_to_clipboard(hwnd);
+            else if (wmId == ID_BTN_SAVE) save_report_to_file(hwnd);
+            else if (wmId >= ID_TAB_OVERVIEW && wmId <= ID_TAB_FULL) {
                 switch_active_tab(hwnd, wmId - ID_TAB_OVERVIEW);
             }
             return 0;
@@ -2283,13 +2390,170 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
     }
     return DefWindowProcA(hwnd, uMsg, wParam, lParam);
 }
+#else
+void on_gtk_browse(GtkWidget *w, gpointer data) {
+    (void)w; (void)data;
+    GtkWidget *dlg = gtk_file_chooser_dialog_new("Select HellForge or mods Folder",
+        GTK_WINDOW(gMainWin), GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER,
+        "_Cancel", GTK_RESPONSE_CANCEL, "_Select", GTK_RESPONSE_ACCEPT, NULL);
+    if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT) {
+        char *folder = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dlg));
+        if (folder) {
+            gtk_entry_set_text(GTK_ENTRY(gEntryPath), folder);
+            g_free(folder);
+        }
+    }
+    gtk_widget_destroy(dlg);
+}
+
+void on_gtk_scan(GtkWidget *w, gpointer data) {
+    (void)w; (void)data;
+    const char *path = gtk_entry_get_text(GTK_ENTRY(gEntryPath));
+    run_conflict_scan(gMainWin, path);
+}
+
+void on_gtk_copy(GtkWidget *w, gpointer data) { (void)w; (void)data; copy_results_to_clipboard(gMainWin); }
+void on_gtk_save(GtkWidget *w, gpointer data) { (void)w; (void)data; save_report_to_file(gMainWin); }
+
+void on_gtk_tab(GtkWidget *w, gpointer data) {
+    (void)w;
+    switch_active_tab(gMainWin, GPOINTER_TO_INT(data));
+}
+
+void build_gtk_ui(void) {
+    GtkCssProvider *css = gtk_css_provider_new();
+    gtk_css_provider_load_from_data(css,
+        "window { background-color: #0c0d10; color: #e6eaf0; }"
+        ".hf-sidebar { background-color: #121419; border-right: 1px solid #22262e; }"
+        ".hf-card { background-color: #121419; border: 1px solid #262a32; padding: 8px; }"
+        ".hf-tab { background: transparent; color: #a5adbc; border: none; padding: 8px 16px; font-weight: bold; }"
+        ".hf-tab-active { background-color: #1e181b; color: #ffffff; border-left: 3px solid #e84c3d; }"
+        ".hf-btn { background-color: #16191f; color: #e1e6ee; border: 1px solid #3e4452; padding: 6px 12px; }"
+        ".hf-btn-scan { background-color: #e84c3d; color: #ffffff; border: 1px solid #f5695c; padding: 6px 14px; font-weight: bold; }"
+        "entry { background-color: #1a1e26; color: #e6eaf0; border: 1px solid #3e4452; }"
+        "textview, textview text { background-color: #101217; color: #e6eaf0; font-family: monospace; }",
+        -1, NULL);
+    gtk_style_context_add_provider_for_screen(gdk_screen_get_default(),
+        GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+    gMainWin = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_title(GTK_WINDOW(gMainWin), "HellForge Mod Conflict Tool v" APP_VERSION);
+    gtk_window_set_default_size(GTK_WINDOW(gMainWin), 980, 620);
+    g_signal_connect(gMainWin, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+
+    GtkWidget *hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_container_add(GTK_CONTAINER(gMainWin), hbox);
+
+    GtkWidget *sidebar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_set_size_request(sidebar, 192, -1);
+    gtk_style_context_add_class(gtk_widget_get_style_context(sidebar), "hf-sidebar");
+    gtk_box_pack_start(GTK_BOX(hbox), sidebar, FALSE, FALSE, 0);
+
+    GtkWidget *lblBrand = gtk_label_new(NULL);
+    gtk_label_set_markup(GTK_LABEL(lblBrand),
+        "<span foreground='#ffffff' weight='bold' size='large'>HELL</span>"
+        "<span foreground='#e84c3d' weight='bold' size='large'>FORGE 0.5.0</span>");
+    gtk_widget_set_halign(lblBrand, GTK_ALIGN_START);
+    gtk_widget_set_margin_start(lblBrand, 16);
+    gtk_widget_set_margin_top(lblBrand, 16);
+    gtk_box_pack_start(GTK_BOX(sidebar), lblBrand, FALSE, FALSE, 0);
+
+    GtkWidget *lblSub = gtk_label_new("Mod Conflict Tool\nv" APP_VERSION);
+    gtk_widget_set_halign(lblSub, GTK_ALIGN_START);
+    gtk_widget_set_margin_start(lblSub, 16);
+    gtk_widget_set_margin_bottom(lblSub, 12);
+    gtk_box_pack_start(GTK_BOX(sidebar), lblSub, FALSE, FALSE, 0);
+
+    const char *tab_names[NUM_TABS] = {
+        "01 OVERVIEW", "02 OVERLAPS", "03 LOAD ORDER", "04 COMPATIBILITY", "05 FULL REPORT"
+    };
+    for (int i = 0; i < NUM_TABS; i++) {
+        gTabBtns[i] = gtk_button_new_with_label(tab_names[i]);
+        gtk_button_set_relief(GTK_BUTTON(gTabBtns[i]), GTK_RELIEF_NONE);
+        gtk_widget_set_halign(gTabBtns[i], GTK_ALIGN_FILL);
+        gtk_style_context_add_class(gtk_widget_get_style_context(gTabBtns[i]), "hf-tab");
+        if (i == 0) gtk_style_context_add_class(gtk_widget_get_style_context(gTabBtns[i]), "hf-tab-active");
+        g_signal_connect(gTabBtns[i], "clicked", G_CALLBACK(on_gtk_tab), GINT_TO_POINTER(i));
+        gtk_box_pack_start(GTK_BOX(sidebar), gTabBtns[i], FALSE, FALSE, 0);
+    }
+
+    GtkWidget *lblEng = gtk_label_new("ENGINE\n100% Offline");
+    gtk_widget_set_halign(lblEng, GTK_ALIGN_START);
+    gtk_widget_set_margin_start(lblEng, 16);
+    gtk_widget_set_margin_bottom(lblEng, 14);
+    gtk_box_pack_end(GTK_BOX(sidebar), lblEng, FALSE, FALSE, 0);
+
+    GtkWidget *mainCol = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_container_set_border_width(GTK_CONTAINER(mainCol), 12);
+    gtk_box_pack_start(GTK_BOX(hbox), mainCol, TRUE, TRUE, 0);
+
+    GtkWidget *topCard = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_style_context_add_class(gtk_widget_get_style_context(topCard), "hf-card");
+    gtk_box_pack_start(GTK_BOX(mainCol), topCard, FALSE, FALSE, 0);
+
+    char def_path[MAX_PATH];
+    const char *home = getenv("HOME");
+    snprintf(def_path, sizeof(def_path), "%s/.local/share/Steam/steamapps/common/Helldivers 2/mods",
+             home ? home : "/home");
+    gEntryPath = gtk_entry_new();
+    gtk_entry_set_text(GTK_ENTRY(gEntryPath), def_path);
+    gtk_box_pack_start(GTK_BOX(topCard), gEntryPath, TRUE, TRUE, 0);
+
+    GtkWidget *btnBrowse = gtk_button_new_with_label("Browse...");
+    gtk_style_context_add_class(gtk_widget_get_style_context(btnBrowse), "hf-btn");
+    g_signal_connect(btnBrowse, "clicked", G_CALLBACK(on_gtk_browse), NULL);
+    gtk_box_pack_start(GTK_BOX(topCard), btnBrowse, FALSE, FALSE, 0);
+
+    GtkWidget *btnScan = gtk_button_new_with_label("Scan for Conflicts");
+    gtk_style_context_add_class(gtk_widget_get_style_context(btnScan), "hf-btn-scan");
+    g_signal_connect(btnScan, "clicked", G_CALLBACK(on_gtk_scan), NULL);
+    gtk_box_pack_start(GTK_BOX(topCard), btnScan, FALSE, FALSE, 0);
+
+    GtkWidget *btnCopy = gtk_button_new_with_label("Copy");
+    gtk_style_context_add_class(gtk_widget_get_style_context(btnCopy), "hf-btn");
+    g_signal_connect(btnCopy, "clicked", G_CALLBACK(on_gtk_copy), NULL);
+    gtk_box_pack_start(GTK_BOX(topCard), btnCopy, FALSE, FALSE, 0);
+
+    GtkWidget *btnSave = gtk_button_new_with_label("Save .txt");
+    gtk_style_context_add_class(gtk_widget_get_style_context(btnSave), "hf-btn");
+    g_signal_connect(btnSave, "clicked", G_CALLBACK(on_gtk_save), NULL);
+    gtk_box_pack_start(GTK_BOX(topCard), btnSave, FALSE, FALSE, 0);
+
+    GtkWidget *cardsRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_box_pack_start(GTK_BOX(mainCol), cardsRow, FALSE, FALSE, 0);
+    const char *card_titles[NUM_CARDS] = { "ACTIVE MODS", "DUPLICATE IDS", "PRIORITY NOTES", "LOG WARNINGS" };
+    for (int i = 0; i < NUM_CARDS; i++) {
+        GtkWidget *cBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        gtk_style_context_add_class(gtk_widget_get_style_context(cBox), "hf-card");
+        GtkWidget *tLbl = gtk_label_new(card_titles[i]);
+        gtk_widget_set_halign(tLbl, GTK_ALIGN_START);
+        gCardVals[i] = gtk_label_new("--");
+        gtk_widget_set_halign(gCardVals[i], GTK_ALIGN_START);
+        gtk_box_pack_start(GTK_BOX(cBox), tLbl, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(cBox), gCardVals[i], FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(cardsRow), cBox, TRUE, TRUE, 0);
+    }
+
+    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+    gtk_box_pack_start(GTK_BOX(mainCol), scroll, TRUE, TRUE, 0);
+    gTextView = gtk_text_view_new();
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(gTextView), FALSE);
+    gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(gTextView), FALSE);
+    gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(gTextView)),
+        "Select your HellForge folder above and click 'Scan for Conflicts'.\n"
+        "Use the left navigation rail to switch between Overview, Overlaps, Load Order, Compatibility, and Full Report.", -1);
+    gtk_container_add(GTK_CONTAINER(scroll), gTextView);
+
+    gtk_widget_show_all(gMainWin);
+}
+#endif
 
 /* ============================================================================
- * SECTION 1500: APPLICATION ENTRY POINT (WINMAIN)
- * Enforces a single running instance via a named Win32 mutex with a topmost
- * popup alert, initializes COM for the native Windows folder picker, registers
- * the HellForge Dark UI window class with WS_CLIPCHILDREN, and runs the loop.
+ * SECTION 1500: CROSS-PLATFORM ENTRY POINT (WINMAIN & LINUX GTK3 MAIN)
+ * Enforces a single running instance with a topmost popup warning on both
+ * Windows (named Mutex) and Linux (flock + GTK dialog), then launches the UI.
  * ============================================================================ */
+#ifdef _WIN32
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
     (void)hPrevInstance;
     (void)lpCmdLine;
@@ -2305,9 +2569,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
         HWND hExistingWnd = FindWindowA(CLASS_NAME, NULL);
         if (hExistingWnd != NULL) {
-            if (IsIconic(hExistingWnd)) {
-                ShowWindow(hExistingWnd, SW_RESTORE);
-            }
+            if (IsIconic(hExistingWnd)) ShowWindow(hExistingWnd, SW_RESTORE);
             SetForegroundWindow(hExistingWnd);
         }
         CloseHandle(hMutex);
@@ -2334,10 +2596,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     if (!hwnd) {
         CoUninitialize();
-        if (hMutex != NULL) {
-            ReleaseMutex(hMutex);
-            CloseHandle(hMutex);
-        }
+        if (hMutex != NULL) { ReleaseMutex(hMutex); CloseHandle(hMutex); }
         return 0;
     }
 
@@ -2351,10 +2610,33 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     }
 
     CoUninitialize();
-    if (hMutex != NULL) {
-        ReleaseMutex(hMutex);
-        CloseHandle(hMutex);
+    if (hMutex != NULL) { ReleaseMutex(hMutex); CloseHandle(hMutex); }
+    return 0;
+}
+#else
+int main(int argc, char **argv) {
+    gtk_init(&argc, &argv);
+
+    int lock_fd = open("/tmp/hfmct_single_instance.lock", O_CREAT | O_RDWR, 0666);
+    if (lock_fd >= 0 && flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+        GtkWidget *dlg = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL,
+            GTK_MESSAGE_WARNING, GTK_BUTTONS_OK,
+            "HellForge Mod Conflict Tool (HFMCT) is already running.");
+        gtk_window_set_title(GTK_WINDOW(dlg), "HellForge Mod Conflict Tool");
+        gtk_window_set_keep_above(GTK_WINDOW(dlg), TRUE);
+        gtk_dialog_run(GTK_DIALOG(dlg));
+        gtk_widget_destroy(dlg);
+        close(lock_fd);
+        return 0;
+    }
+
+    build_gtk_ui();
+    gtk_main();
+
+    if (lock_fd >= 0) {
+        flock(lock_fd, LOCK_UN);
+        close(lock_fd);
     }
     return 0;
 }
-
+#endif
