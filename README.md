@@ -85,3 +85,28 @@ Download the latest compiled `.exe` directly from the <strong><a href="https://g
 * **Dynamic Title Bar & Release Asset Versioning:** Added `APP_VERSION` macro injection into the Win32 window title bar and updated GitHub Actions to produce versioned release executables (`HFMCT-v<version>.exe`).
 
 ### `v0.1.3` — Initial Native Windows GUI Release
+* **Core Scanner & Native Win32 GUI:** Launched the zero-dependency C/Win32 graphical interface featuring native `.zip` Central Directory parsing, `tar.exe` `hellforge-mod.json` extraction, duplicate mod ID detection, `modloader.log` runtime log scanning, and one-click clipboard export.
+
+---
+
+## Building from Source
+
+### Option 1: Microsoft Visual Studio (MSVC)
+1. Open **x64 Native Tools Command Prompt for VS**.
+2. Navigate to the folder containing the `.c` and `.rc` files and run:
+   ```cmd
+   rc version.rc
+   cl /O2 /W3 *.c version.res /Fe:HFMCT.exe /link /SUBSYSTEM:WINDOWS
+   ```
+
+### Option 2: MinGW-w64 (GCC)
+1. Open **Command Prompt** in the folder containing the `.c` file and run:
+   ```cmd
+   gcc -O2 -mwindows *.c -lole32 -lwininet -o HFMCT.exe
+   ```
+
+---
+
+## License
+
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see the [LICENSE](LICENSE) file for details.
