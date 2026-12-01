@@ -23,7 +23,7 @@ jobs:
         id: get_version
         shell: cmd
         run: |
-          set VER=0.2.7
+          set VER=0.2.8
           if "%GITHUB_REF_TYPE%"=="tag" (
             set VER=%GITHUB_REF_NAME:~1%
           )
