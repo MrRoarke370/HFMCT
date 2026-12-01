@@ -1,7 +1,7 @@
 /* ============================================================================
  * SECTION 100: CROSS-PLATFORM HEADERS, LIBRARIES & GLOBAL CONSTANTS
  * Configures Windows Win32/DWM APIs or Linux GTK3/POSIX APIs, application
- * metadata (v0.4.0), buffer constants, and control identifiers for HFMCT.
+ * metadata (v0.4.1), buffer constants, and control identifiers for HFMCT.
  * ============================================================================ */
 #ifdef _WIN32
   #define _CRT_SECURE_NO_WARNINGS
@@ -44,7 +44,7 @@
 #include <stdint.h>
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.4.0"
+#define APP_VERSION "0.4.1"
 #endif
 
 #define ID_EDIT_PATH        101
@@ -480,14 +480,20 @@ void parse_active_json_file(const char *filepath) {
 
     while (fgets(line, sizeof(line), f)) {
         if (strstr(line, "\"problems\"")) {
-            in_loaded = 0; in_disabled = 0; in_problems = 1; continue;
+            in_loaded = 0; in_disabled = 0;
+            in_problems = (strchr(line, ']') == NULL) ? 1 : 0;
+            continue;
         }
         if (strstr(line, "\"loaded\"") || strstr(line, "\"enabled\"") ||
             strstr(line, "\"activeMods\"") || strstr(line, "\"mods\"")) {
-            in_loaded = 1; in_disabled = 0; in_problems = 0; continue;
+            in_loaded = 1; in_disabled = 0; in_problems = 0;
+            if (strchr(line, ']')) in_loaded = 0;
+            continue;
         }
         if (strstr(line, "\"disabled\"")) {
-            in_loaded = 0; in_disabled = 1; in_problems = 0; continue;
+            in_loaded = 0; in_disabled = 1; in_problems = 0;
+            if (strchr(line, ']')) in_disabled = 0;
+            continue;
         }
         if (strchr(line, ']')) {
             in_loaded = 0; in_disabled = 0; in_problems = 0;
@@ -495,14 +501,13 @@ void parse_active_json_file(const char *filepath) {
 
         if (in_problems) {
             char *pos = strstr(line, "\"id\"");
-            char *q1 = pos ? strchr(pos + 4, '"') : strchr(line, '"');
-            if (q1) {
-                char *q2 = strchr(q1 + 1, '"');
-                if (q2 && (q2 - q1 - 1) > 0 && (q2 - q1 - 1) < MAX_STR) {
-                    char tok[MAX_STR] = {0};
-                    strncpy(tok, q1 + 1, (size_t)(q2 - q1 - 1));
-                    if (hf_stricmp(tok, "id") != 0 && hf_stricmp(tok, "reason") != 0 &&
-                        hf_stricmp(tok, "error") != 0 && hf_stricmp(tok, "problems") != 0) {
+            if (pos) {
+                char *q1 = strchr(pos + 4, '"');
+                if (q1) {
+                    char *q2 = strchr(q1 + 1, '"');
+                    if (q2 && (q2 - q1 - 1) > 0 && (q2 - q1 - 1) < MAX_STR) {
+                        char tok[MAX_STR] = {0};
+                        strncpy(tok, q1 + 1, (size_t)(q2 - q1 - 1));
                         add_problem_id_token(tok);
                     }
                 }
@@ -1845,6 +1850,7 @@ void save_report_to_file(UI_WINDOW hwnd) {
     gtk_widget_destroy(dlg);
 }
 #endif
+
 /* ============================================================================
  * SECTION 1300: MASTER SCAN CONTROLLER (TRIGGERED BY "SCAN" BUTTON)
  * Resets previous results and all 5 sidebar tab buffers, scans active mods
@@ -2010,7 +2016,7 @@ void run_conflict_scan(UI_WINDOW hwnd, const char *selected_path) {
     int other_mods = compat_count - active_manifest_mods - raw_patch_only_mods;
     if (other_mods < 0) other_mods = 0;
 
-    int hard_errors = dup_id_count + runtime_warning_count + problem_id_count;
+    int hard_errors = dup_id_count + runtime_warning_count;
 
     gui_print("\n====================================================================\n");
     gui_print("  SCAN COMPLETE (PLAIN-ENGLISH RECAP)\n");
