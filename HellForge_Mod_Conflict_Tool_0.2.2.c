@@ -24,7 +24,7 @@
 #define OUT_BUF_SIZE 524288
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.2.1"
+#define APP_VERSION "0.2.2"
 #endif
 
 #define ID_EDIT_PATH    101
@@ -239,10 +239,14 @@ void init_hd2sdk_hashlists(void) {
 
 /* ============================================================================
  * SECTION 500: ACTIVE MOD TOGGLED-STATE LOADER
- * Reads active/enabled mods from HellForge's config/profiles and newest session
- * result.json so HFMCT only scans mods toggled active in HellForge.
+ * Reads active/enabled mods from HellForge's profiles, packs, config files,
+ * and newest session result.json. If HellForge compiled the session into a
+ * Modpack (pack.<uuid>), resolves the individual mod IDs inside that pack
+ * (or falls back safely so active pack mods are never falsely skipped).
  * ============================================================================ */
-void add_active_token(const char *token) {
+int resolved_individual_mod_tokens = 0;
+
+void add_active_token(const char *token, int is_pack_uuid) {
     if (!token || *token == '\0') return;
     if (is_hellforge_builtin(token)) return;
     for (int i = 0; i < active_token_count; i++) {
@@ -252,6 +256,9 @@ void add_active_token(const char *token) {
         strncpy(active_tokens[active_token_count], token, MAX_STR - 1);
         active_tokens[active_token_count][MAX_STR - 1] = '\0';
         active_token_count++;
+        if (!is_pack_uuid) {
+            resolved_individual_mod_tokens++;
+        }
     }
 }
 
@@ -264,7 +271,8 @@ void parse_active_json_file(const char *filepath) {
     int in_disabled = 0;
 
     while (fgets(line, sizeof(line), f)) {
-        if (strstr(line, "\"loaded\"") || strstr(line, "\"enabled\"") || strstr(line, "\"activeMods\"")) {
+        if (strstr(line, "\"loaded\"") || strstr(line, "\"enabled\"") ||
+            strstr(line, "\"activeMods\"") || strstr(line, "\"mods\"")) {
             in_loaded = 1;
             in_disabled = 0;
             continue;
@@ -280,6 +288,9 @@ void parse_active_json_file(const char *filepath) {
         }
 
         if (in_loaded && !in_disabled) {
+            if (strstr(line, "\"enabled\": false") || strstr(line, "\"enabled\":false")) {
+                continue;
+            }
             char *pos = strstr(line, "\"id\"");
             char *q1 = pos ? strchr(pos + 4, '"') : strchr(line, '"');
             if (q1) {
@@ -288,9 +299,11 @@ void parse_active_json_file(const char *filepath) {
                     char tok[MAX_STR] = {0};
                     strncpy(tok, q1 + 1, (size_t)(q2 - q1 - 1));
                     if (_strnicmp(tok, "pack.", 5) == 0) {
-                        add_active_token(tok + 5);
+                        add_active_token(tok + 5, 1);
+                        add_active_token(tok, 1);
+                    } else {
+                        add_active_token(tok, 0);
                     }
-                    add_active_token(tok);
                 }
             }
         }
@@ -298,21 +311,52 @@ void parse_active_json_file(const char *filepath) {
     fclose(f);
 }
 
+void scan_json_folder_for_active(const char *folder_path) {
+    char search[MAX_PATH];
+    snprintf(search, sizeof(search), "%s\\*.json", folder_path);
+    WIN32_FIND_DATAA fd;
+    HANDLE hFind = FindFirstFileA(search, &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+
+    do {
+        if (*fd.cFileName == '.' || (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        char fpath[MAX_PATH];
+        snprintf(fpath, sizeof(fpath), "%s\\%s", folder_path, fd.cFileName);
+        parse_active_json_file(fpath);
+    } while (FindNextFileA(hFind, &fd));
+    FindClose(hFind);
+}
+
 void load_active_mod_whitelist(const char *hellforge_root) {
     active_token_count = 0;
     active_filter_enabled = 0;
     skipped_inactive_count = 0;
+    resolved_individual_mod_tokens = 0;
 
-    char cfg_path[MAX_PATH];
-    snprintf(cfg_path, sizeof(cfg_path), "%s\\mods.json", hellforge_root);
-    if (GetFileAttributesA(cfg_path) != INVALID_FILE_ATTRIBUTES) {
-        parse_active_json_file(cfg_path);
-    }
-    snprintf(cfg_path, sizeof(cfg_path), "%s\\config.json", hellforge_root);
-    if (GetFileAttributesA(cfg_path) != INVALID_FILE_ATTRIBUTES) {
-        parse_active_json_file(cfg_path);
+    /* 1. Check HellForge root and profile/pack folders */
+    scan_json_folder_for_active(hellforge_root);
+
+    char sub_dir[MAX_PATH];
+    snprintf(sub_dir, sizeof(sub_dir), "%s\\profiles", hellforge_root);
+    scan_json_folder_for_active(sub_dir);
+
+    snprintf(sub_dir, sizeof(sub_dir), "%s\\packs", hellforge_root);
+    scan_json_folder_for_active(sub_dir);
+
+    snprintf(sub_dir, sizeof(sub_dir), "%s\\data", hellforge_root);
+    scan_json_folder_for_active(sub_dir);
+
+    const char *appdata = getenv("APPDATA");
+    if (appdata && *appdata) {
+        snprintf(sub_dir, sizeof(sub_dir), "%s\\HellForge", appdata);
+        scan_json_folder_for_active(sub_dir);
+        snprintf(sub_dir, sizeof(sub_dir), "%s\\HellForge\\profiles", appdata);
+        scan_json_folder_for_active(sub_dir);
+        snprintf(sub_dir, sizeof(sub_dir), "%s\\HellForge\\packs", appdata);
+        scan_json_folder_for_active(sub_dir);
     }
 
+    /* 2. Check newest session's result.json */
     char sessions_search[MAX_PATH];
     snprintf(sessions_search, sizeof(sessions_search), "%s\\logs\\sessions\\*", hellforge_root);
 
@@ -340,7 +384,8 @@ void load_active_mod_whitelist(const char *hellforge_root) {
         }
     }
 
-    if (active_token_count > 0) {
+    /* Only enable strict whitelist filtering if actual individual mod IDs were resolved */
+    if (resolved_individual_mod_tokens > 0) {
         active_filter_enabled = 1;
     }
 }
