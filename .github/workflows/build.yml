@@ -22,7 +22,7 @@ jobs:
       - name: Determine Version
         shell: pwsh
         run: |
-          $ver = "0.1.5"
+          $ver = "0.2.1"
           if ($env:GITHUB_REF_TYPE -eq "tag") {
             $ver = $env:GITHUB_REF_NAME -replace '^[vV]', ''
           }
