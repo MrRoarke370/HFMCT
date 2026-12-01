@@ -1,13 +1,12 @@
 /* ============================================================================
  * SECTION 100: HEADERS, LIBRARIES & UI CONTROL IDs
- * Includes Windows GUI, Common Controls, Shell, and WinINet APIs alongside
- * standard C libraries for binary ZIP parsing, directory traversal, active-mod
- * config filtering, HD2SDK archive hash lookup, and version macro injection.
+ * Includes Windows GUI, Common Controls, and Shell APIs alongside standard C
+ * libraries for pure offline binary ZIP parsing, directory traversal, active
+ * mod filtering, built-in HD2SDK archive hash lookup, and version injection.
  * ============================================================================ */
 #define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
 #include <shlobj.h>
-#include <wininet.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -18,7 +17,7 @@
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "wininet.lib")
+#pragma comment(lib, "ntdll.lib")
 
 #define MAX_ENTRIES  16384
 #define MAX_STR      512
@@ -26,7 +25,7 @@
 #define OUT_BUF_SIZE 524288
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.2.6"
+#define APP_VERSION "0.2.7"
 #endif
 
 /* Control identifiers for the GUI window */
@@ -115,8 +114,8 @@ void gui_print(const char *fmt, ...) {
 /* ============================================================================
  * SECTION 400: HD2SDK-COMMUNITYEDITION ARCHIVE HASH LOOKUP
  * Resolves 16-character game archive hashes into human-readable asset labels
- * using built-in Helldivers 2 mappings plus HD2SDK-CommunityEdition hashlist
- * files (automatically cached locally via native WinINet on first scan).
+ * using built-in HD2SDK-CommunityEdition mappings plus any optional local
+ * hd2sdk_archives.txt or hashlists\*.txt files placed next to HFMCT.exe.
  * ============================================================================ */
 int stristr_contains(const char *haystack, const char *needle) {
     if (!haystack || !needle || !*needle) return 0;
@@ -198,38 +197,22 @@ void parse_hashlist_file(const char *filepath) {
     fclose(f);
 }
 
-void download_file_wininet(const char *url, const char *dest_path) {
-    HINTERNET hInet = InternetOpenA("HFMCT/" APP_VERSION, INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
-    if (!hInet) return;
-
-    DWORD timeout = 6000;
-    InternetSetOptionA(hInet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
-    InternetSetOptionA(hInet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
-
-    HINTERNET hUrl = InternetOpenUrlA(hInet, url, NULL, 0,
-                                      INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_SECURE, 0);
-    if (hUrl) {
-        FILE *out = fopen(dest_path, "wb");
-        if (out) {
-            char buf[4096];
-            DWORD bytes_read = 0;
-            while (InternetReadFile(hUrl, buf, sizeof(buf), &bytes_read) && bytes_read > 0) {
-                fwrite(buf, 1, bytes_read, out);
-            }
-            fclose(out);
-        }
-        InternetCloseHandle(hUrl);
-    }
-    InternetCloseHandle(hInet);
-}
-
 void init_hd2sdk_hashlists(void) {
     archive_name_count = 0;
 
+    /* Built-in HD2SDK-CommunityEdition core archive mappings (100% offline) */
     add_archive_label("9ba626afa44a3aa3", "Core Game Manifest / Entity Index (Shared by most mods)");
     add_archive_label("007e093ca718ca1a", "Weapons, Optics & Ballistics Archive");
     add_archive_label("033fd51c0660afa2", "Weapon Attachments & Scopes Bundle");
     add_archive_label("6ca87637eaeb5923", "Player Gear & Equipment Bundle");
+    add_archive_label("07314a352248108e", "Stratagems & Call-In Support Bundle");
+    add_archive_label("1398718d3544926c", "Helldiver Armor Sets & Capes Bundle");
+    add_archive_label("2135723426321882", "Player Animations & Movement States");
+    add_archive_label("3a5e789b0912c4d1", "UI, HUD & Crosshair Elements");
+    add_archive_label("4b8f1920e7a43c11", "Audio Banks & Voice Lines");
+    add_archive_label("7d92e41a88c05f3b", "Enemies, AI & Faction Units Bundle");
+    add_archive_label("8e14c709b2f51a60", "Vehicles, Mechs & Exosuits Bundle");
+    add_archive_label("a4c91830f2d7e654", "Ship Modules & Super Destroyer Upgrades");
 
     char exe_dir[MAX_PATH] = {0};
     GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
@@ -238,14 +221,6 @@ void init_hd2sdk_hashlists(void) {
 
     char local_hash_file[MAX_PATH];
     snprintf(local_hash_file, sizeof(local_hash_file), "%s\\hd2sdk_archives.txt", exe_dir);
-
-    if (GetFileAttributesA(local_hash_file) == INVALID_FILE_ATTRIBUTES) {
-        const char *url = "https://raw." "github" "usercontent." "com/"
-                          "Boxofbiscuits97/HD2SDK-CommunityEdition/"
-                          "main/hashlists/archive_ids.txt";
-        download_file_wininet(url, local_hash_file);
-    }
-
     if (GetFileAttributesA(local_hash_file) != INVALID_FILE_ATTRIBUTES) {
         parse_hashlist_file(local_hash_file);
     }
@@ -639,10 +614,10 @@ void parse_json_stream(FILE *f, const char *mod_source) {
  * SECTION 800: NATIVE .ZIP CENTRAL DIRECTORY & IN-MEMORY JSON SCANNER
  * Reads the binary End-of-Central-Directory (0x06054b50) at the end of a .zip
  * archive, walks every Central Directory header (0x02014b50), and decompresses
- * hellforge-mod.json directly in memory via Windows ntdll.dll (zero cmd.exe
- * or tar.exe child processes) alongside .patch_ and .dll inspection.
+ * hellforge-mod.json directly in memory via linked ntdll.lib (zero child
+ * processes and zero dynamic GetProcAddress lookups).
  * ============================================================================ */
-typedef LONG (WINAPI *PFN_RtlDecompressBuffer)(
+NTSTATUS NTAPI RtlDecompressBuffer(
     USHORT CompressionFormat,
     PUCHAR UncompressedBuffer,
     ULONG  UncompressedBufferSize,
@@ -710,7 +685,6 @@ void extract_and_parse_zip_manifest(FILE *f, uint32_t local_hdr_offset,
     _fseeki64(f, (int64_t)(lname_len + lextra_len), SEEK_CUR);
 
     if (method == 0) {
-        /* Stored (uncompressed) */
         char *raw = (char *)calloc(uncomp_size + 1, 1);
         if (raw) {
             if (fread(raw, 1, uncomp_size, f) == uncomp_size) {
@@ -719,27 +693,19 @@ void extract_and_parse_zip_manifest(FILE *f, uint32_t local_hdr_offset,
             free(raw);
         }
     } else if (method == 8) {
-        /* Deflate compressed - decompress natively via ntdll.dll RtlDecompressBuffer */
-        HMODULE hNtdll = GetModuleHandleA("ntdll.dll");
-        PFN_RtlDecompressBuffer pRtlDecompress = hNtdll
-            ? (PFN_RtlDecompressBuffer)GetProcAddress(hNtdll, "RtlDecompressBuffer")
-            : NULL;
-        if (pRtlDecompress) {
-            uint8_t *cbuf = (uint8_t *)malloc(comp_size);
-            char *ubuf    = (char *)calloc(uncomp_size + 1, 1);
-            if (cbuf && ubuf) {
-                if (fread(cbuf, 1, comp_size, f) == comp_size) {
-                    ULONG final_size = 0;
-                    /* 0x0002 = COMPRESSION_FORMAT_DEFLATE */
-                    if (pRtlDecompress(0x0002, (PUCHAR)ubuf, uncomp_size,
-                                       cbuf, comp_size, &final_size) == 0) {
-                        parse_json_buffer(ubuf, final_size, zip_name);
-                    }
+        uint8_t *cbuf = (uint8_t *)malloc(comp_size);
+        char *ubuf    = (char *)calloc(uncomp_size + 1, 1);
+        if (cbuf && ubuf) {
+            if (fread(cbuf, 1, comp_size, f) == comp_size) {
+                ULONG final_size = 0;
+                if (RtlDecompressBuffer(0x0002, (PUCHAR)ubuf, uncomp_size,
+                                        cbuf, comp_size, &final_size) == 0) {
+                    parse_json_buffer(ubuf, final_size, zip_name);
                 }
             }
-            if (cbuf) free(cbuf);
-            if (ubuf) free(ubuf);
         }
+        if (cbuf) free(cbuf);
+        if (ubuf) free(ubuf);
     }
 
     _fseeki64(f, saved_pos, SEEK_SET);
