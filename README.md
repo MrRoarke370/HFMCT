@@ -1,4 +1,4 @@
-# HFMCT — HellForge Mod Conflict Tool v0.2.1
+# HFMCT — HellForge Mod Conflict Tool v0.2.2
 
 A lightweight, native Windows C utility for detecting mod conflicts, duplicate mod IDs, binary patch overlaps, HellForge 0.5 compatibility risks, runtime collisions, and load-order issues in **Helldivers 2** installations using **HellForge**.
 
