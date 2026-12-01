@@ -26,9 +26,10 @@
 #define OUT_BUF_SIZE 524288
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.2.3"
+#define APP_VERSION "0.2.4"
 #endif
 
+/* Control identifiers for the GUI window */
 #define ID_EDIT_PATH    101
 #define ID_BTN_BROWSE   102
 #define ID_BTN_SCAN     103
@@ -125,6 +126,7 @@ int stristr_contains(const char *haystack, const char *needle) {
 int is_hellforge_builtin(const char *name) {
     return (stristr_contains(name, "skyeshade.hell-forge") ||
             stristr_contains(name, "hellforge.editor") ||
+            stristr_contains(name, "hellforge-editor") ||
             stristr_contains(name, "hell-forge") ||
             stristr_contains(name, "zz.local.stats") ||
             _stricmp(name, "vanilla-plus") == 0 ||
@@ -165,7 +167,7 @@ void parse_hashlist_file(const char *filepath) {
         while (*p == ' ' || *p == '\t' || *p == '"') p++;
         if (*p == '#' || *p == ';' || *p == '\r' || *p == '\n' || *p == '\0') continue;
 
-        char hex_id[20] = {0};
+        char hex_id[17] = {0};
         int hlen = 0;
         while (hlen < 16 && ((*(p + hlen) >= '0' && *(p + hlen) <= '9') ||
                              (*(p + hlen) >= 'a' && *(p + hlen) <= 'f') ||
@@ -448,7 +450,8 @@ int is_mod_toggled_active(const char *mod_filename, const char *mod_id_opt) {
  * SECTION 600: CONFLICT & COMPATIBILITY REGISTRATION HELPERS
  * Records mod IDs, base 16-character archive hashes, source directory paths,
  * and file-type footprints (.dll, .lua, .json, .patch_) across unpacked folders
- * and .zip archives, flagging duplicate IDs with their exact folder locations.
+ * and .zip archives, flagging duplicate IDs with their exact folder locations
+ * and counting true asset archive overlaps without counting normal manifest edits.
  * ============================================================================ */
 ModCompatInfo *get_or_add_compat(const char *mod_source) {
     for (int i = 0; i < compat_count; i++) {
@@ -529,10 +532,12 @@ void register_patch_file(const char *filename, const char *mod_source) {
     if (dot) *dot = '\0';
     if (*base_hash == '\0') return;
 
+    int is_core_manifest = (_stricmp(base_hash, "9ba626afa44a3aa3") == 0);
+
     ModCompatInfo *info = get_or_add_compat(mod_source);
     if (info) {
         info->has_patch = 1;
-        if (_stricmp(base_hash, "9ba626afa44a3aa3") != 0) {
+        if (!is_core_manifest) {
             info->non_manifest_patches = 1;
         }
     }
@@ -544,11 +549,14 @@ void register_patch_file(const char *filename, const char *mod_source) {
         }
     }
 
-    int prior_mods = 0;
-    for (int i = 0; i < patch_count; i++) {
-        if (_stricmp((patch_files + i)->key, base_hash) == 0) prior_mods++;
+    /* Count real asset archive overlaps (excluding normal Core Game Manifest sharing) */
+    if (!is_core_manifest) {
+        int prior_mods = 0;
+        for (int i = 0; i < patch_count; i++) {
+            if (_stricmp((patch_files + i)->key, base_hash) == 0) prior_mods++;
+        }
+        if (prior_mods == 1) conflict_count++;
     }
-    if (prior_mods == 1) conflict_count++;
 
     if (patch_count < MAX_ENTRIES) {
         Entry *dst = patch_files + patch_count;
@@ -1216,7 +1224,7 @@ void copy_results_to_clipboard(HWND hwnd) {
  * archive hash labels from HD2SDK-CommunityEdition, skips inactive mods and
  * dot-prefixed cache folders like '.unpacked', scans active folders and .zip
  * files, checks the newest session's modloader.log and result.json, evaluates
- * HellForge 0.5 compatibility, and prints everything in the GUI.
+ * HellForge 0.5 compatibility, and prints a plain-English closing breakdown.
  * ============================================================================ */
 void run_conflict_scan(const char *selected_path) {
     id_count         = 0;
@@ -1319,14 +1327,32 @@ void run_conflict_scan(const char *selected_path) {
     }
 
     if (conflict_count == 0) {
-        gui_print("No duplicate mod IDs or .patch_ archive overlaps detected among active mods.\n");
+        gui_print("No duplicate mod IDs or direct asset overlaps detected among active mods.\n");
     }
 
     scan_latest_session_log(hellforge_root);
     analyze_load_order(hellforge_root);
 
-    gui_print("\n=== Scan Complete ===\nChecked %d active mod IDs and %d patch entries (%d issue(s) flagged).\n",
-              id_count, patch_count, conflict_count);
+    int raw_patch_only_mods = 0;
+    for (int i = 0; i < compat_count; i++) {
+        if (!(compat_list + i)->has_manifest && (compat_list + i)->has_patch) {
+            raw_patch_only_mods++;
+        }
+    }
+
+    gui_print("\n====================================================================\n");
+    gui_print("  SCAN COMPLETE (PLAIN-ENGLISH RECAP)\n");
+    gui_print("====================================================================\n");
+    gui_print("   * Scanned %d active mod(s) total:\n", compat_count);
+    gui_print("       - %d mod(s) with a HellForge manifest (hellforge-mod.json)\n", id_count);
+    gui_print("       - %d raw .patch_ mod(s) without a HellForge manifest\n", raw_patch_only_mods);
+    gui_print("   * Inspected %d binary .patch_ game archive target(s) across those mods.\n", patch_count);
+    if (conflict_count == 0) {
+        gui_print("   * Result: 0 conflicts, duplicate IDs, or runtime errors were flagged.\n");
+    } else {
+        gui_print("   * Result: %d issue(s) flagged (duplicate mod IDs, direct asset archive\n", conflict_count);
+        gui_print("     overlaps, or runtime/load warnings - see details in sections above).\n");
+    }
 
     SetWindowTextA(hEditOutput, output_buffer);
 }
