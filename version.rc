@@ -1,8 +1,8 @@
 #include <windows.h>
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     0,3,5,0
-PRODUCTVERSION  0,3,5,0
+FILEVERSION     0,3,6,0
+PRODUCTVERSION  0,3,6,0
 FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
 FILEFLAGS       0x0L
 FILEOS          VOS_NT_WINDOWS32
@@ -15,12 +15,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "MrRoarke370"
             VALUE "FileDescription",  "HellForge Mod Conflict Tool (HFMCT)"
-            VALUE "FileVersion",      "0.3.5.0"
+            VALUE "FileVersion",      "0.3.6.0"
             VALUE "InternalName",     "HFMCT"
             VALUE "LegalCopyright",   "Copyright (C) 2026 MrRoarke370"
-            VALUE "OriginalFilename", "HFMCT-v0.3.5.exe"
+            VALUE "OriginalFilename", "HFMCT-v0.3.6.exe"
             VALUE "ProductName",      "HellForge Mod Conflict Tool"
-            VALUE "ProductVersion",   "0.3.5.0"
+            VALUE "ProductVersion",   "0.3.6.0"
         END
     END
     BLOCK "VarFileInfo"
