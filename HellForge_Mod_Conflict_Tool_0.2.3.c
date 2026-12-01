@@ -1,12 +1,13 @@
 /* ============================================================================
  * SECTION 100: HEADERS, LIBRARIES & UI CONTROL IDs
- * Includes Windows GUI, Common Controls, and Shell APIs alongside standard C
- * libraries for binary ZIP parsing, directory traversal, active-mod config
- * filtering, HD2SDK archive hash lookup, and version macro injection.
+ * Includes Windows GUI, Common Controls, Shell, and WinINet APIs alongside
+ * standard C libraries for binary ZIP parsing, directory traversal, active-mod
+ * config filtering, HD2SDK archive hash lookup, and version macro injection.
  * ============================================================================ */
 #define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
 #include <shlobj.h>
+#include <wininet.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -17,6 +18,7 @@
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "wininet.lib")
 
 #define MAX_ENTRIES  16384
 #define MAX_STR      512
@@ -24,7 +26,7 @@
 #define OUT_BUF_SIZE 524288
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.2.2"
+#define APP_VERSION "0.2.3"
 #endif
 
 #define ID_EDIT_PATH    101
@@ -109,7 +111,7 @@ void gui_print(const char *fmt, ...) {
  * SECTION 400: HD2SDK-COMMUNITYEDITION ARCHIVE HASH LOOKUP
  * Resolves 16-character game archive hashes into human-readable asset labels
  * using built-in Helldivers 2 mappings plus HD2SDK-CommunityEdition hashlist
- * files (automatically cached locally via curl.exe on first scan).
+ * files (automatically cached locally via native WinINet on first scan).
  * ============================================================================ */
 int stristr_contains(const char *haystack, const char *needle) {
     if (!haystack || !needle || !*needle) return 0;
@@ -190,6 +192,31 @@ void parse_hashlist_file(const char *filepath) {
     fclose(f);
 }
 
+void download_file_wininet(const char *url, const char *dest_path) {
+    HINTERNET hInet = InternetOpenA("HFMCT/" APP_VERSION, INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+    if (!hInet) return;
+
+    DWORD timeout = 6000;
+    InternetSetOptionA(hInet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
+    InternetSetOptionA(hInet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
+
+    HINTERNET hUrl = InternetOpenUrlA(hInet, url, NULL, 0,
+                                      INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_SECURE, 0);
+    if (hUrl) {
+        FILE *out = fopen(dest_path, "wb");
+        if (out) {
+            char buf[4096];
+            DWORD bytes_read = 0;
+            while (InternetReadFile(hUrl, buf, sizeof(buf), &bytes_read) && bytes_read > 0) {
+                fwrite(buf, 1, bytes_read, out);
+            }
+            fclose(out);
+        }
+        InternetCloseHandle(hUrl);
+    }
+    InternetCloseHandle(hInet);
+}
+
 void init_hd2sdk_hashlists(void) {
     archive_name_count = 0;
 
@@ -207,15 +234,10 @@ void init_hd2sdk_hashlists(void) {
     snprintf(local_hash_file, sizeof(local_hash_file), "%s\\hd2sdk_archives.txt", exe_dir);
 
     if (GetFileAttributesA(local_hash_file) == INVALID_FILE_ATTRIBUTES) {
-        char cmd[MAX_PATH * 3];
-        snprintf(cmd, sizeof(cmd),
-                 "curl -fsSL --max-time 6 "
-                 "\"https://raw." "github" "usercontent." "com/"
-                 "Boxofbiscuits97/HD2SDK-CommunityEdition/"
-                 "main/hashlists/archive_ids.txt\" "
-                 "-o \"%s\" 2>NUL",
-                 local_hash_file);
-        system(cmd);
+        const char *url = "https://raw." "github" "usercontent." "com/"
+                          "Boxofbiscuits97/HD2SDK-CommunityEdition/"
+                          "main/hashlists/archive_ids.txt";
+        download_file_wininet(url, local_hash_file);
     }
 
     if (GetFileAttributesA(local_hash_file) != INVALID_FILE_ATTRIBUTES) {
