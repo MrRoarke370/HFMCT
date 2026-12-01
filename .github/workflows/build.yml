@@ -1,4 +1,4 @@
-name: Build HFMCT Release
+name: Build HFMCT Windows Release
 
 on:
   push:
@@ -10,31 +10,32 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  build-windows:
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Compile Windows Resource (version.rc)
-        run: |
-          windres version.rc -O coff -o version.res
+      - name: Compile Windows Resource File
+        run: windres version.rc -O coff -o version.res
 
-      - name: Compile HFMCT-v0.3.3.exe
-        shell: bash
+      - name: Compile HFMCT v0.3.4 Executable
         run: |
-          gcc -O2 -Wall -Wextra -mwindows -DAPP_VERSION=\"0.3.3\" *.c version.res -o HFMCT-v0.3.3.exe -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -ldwmapi -s
+          gcc -O2 -Wall -Wextra -DAPP_VERSION='"0.3.4"' `
+            HellForge_Mod_Conflict_Tool_0.3.4.c version.res `
+            -o HFMCT-v0.3.4.exe `
+            -mwindows -lcomdlg32 -lshell32 -lole32 -ldwmapi -lgdi32 -luser32
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HFMCT-v0.3.3
-          path: HFMCT-v0.3.3.exe
+          name: HFMCT-v0.3.4-Windows
+          path: HFMCT-v0.3.4.exe
 
-      - name: Create GitHub Release (on tag push)
+      - name: Publish GitHub Release (on version tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: HFMCT-v0.3.3.exe
+          files: HFMCT-v0.3.4.exe
           generate_release_notes: true
