@@ -6,7 +6,7 @@ A lightweight, native Windows C utility for detecting mod conflicts, duplicate m
 
 ## Download (Pre-Built Windows Executable)
 
-Download the latest compiled `.exe` directly from the <strong><a href="https://github.com&#47;MrRoarke370&#47;HFMCT&#47;releases&#47;latest">Releases Page</a></strong> under **Assets** (e.g., `HFMCT-v0.2.1.exe`).
+Download the latest compiled `.exe` directly from the <strong><a href="https://github.com&#47;MrRoarke370&#47;HFMCT&#47;releases&#47;latest">Releases Page</a></strong> under **Assets** (e.g., `HFMCT-v0.2.2.exe`).
 
 > **Note on Browser / Windows SmartScreen Warnings:** Because `HFMCT` is a free, open-source community utility without a paid commercial code-signing certificate, Chrome, Edge, and Windows Defender SmartScreen may display an *"unrecognized app"* or *"isn't commonly downloaded"* warning on newly released versions.
 > * **Browser:** Click **Keep** → **Keep anyway** (or press `Ctrl + J` in Chrome to keep the download).
