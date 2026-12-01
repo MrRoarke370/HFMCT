@@ -1,6 +1,22 @@
+1 24
+BEGIN
+  "<?xml version=""1.0"" encoding=""UTF-8"" standalone=""yes""?>\r\n"
+  "<assembly xmlns=""urn:schemas-microsoft-com:asm.v1"" manifestVersion=""1.0"">\r\n"
+  "  \r\n"
+  "  <description>HellForge Mod Conflict Tool</description>\r\n"
+  "  <trustInfo xmlns=""urn:schemas-microsoft-com:asm.v3"">\r\n"
+  "    <security>\r\n"
+  "      <requestedPrivileges>\r\n"
+  "        <requestedExecutionLevel level=""asInvoker"" uiAccess=""false""/>\r\n"
+  "      </requestedPrivileges>\r\n"
+  "    </security>\r\n"
+  "  </trustInfo>\r\n"
+  "</assembly>\r\n"
+END
+
 1 VERSIONINFO
-FILEVERSION     0,2,6,0
-PRODUCTVERSION  0,2,6,0
+FILEVERSION     0,2,7,0
+PRODUCTVERSION  0,2,7,0
 FILEOS          0x40004L
 FILETYPE        0x1L
 BEGIN
@@ -10,11 +26,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName",      "MrRoarke370"
       VALUE "FileDescription",  "HellForge Mod Conflict Tool"
-      VALUE "FileVersion",      "0.2.6.0"
+      VALUE "FileVersion",      "0.2.7.0"
       VALUE "InternalName",     "HFMCT.exe"
       VALUE "OriginalFilename", "HFMCT.exe"
       VALUE "ProductName",      "HellForge Mod Conflict Tool"
-      VALUE "ProductVersion",   "0.2.6.0"
+      VALUE "ProductVersion",   "0.2.7.0"
     END
   END
   BLOCK "VarFileInfo"
