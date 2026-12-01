@@ -1,7 +1,7 @@
 /* ============================================================================
  * SECTION 100: CROSS-PLATFORM HEADERS, LIBRARIES & GLOBAL CONSTANTS
  * Configures Windows Win32/DWM APIs or Linux GTK3/POSIX APIs, application
- * metadata (v0.4.1), buffer constants, and control identifiers for HFMCT.
+ * metadata (v0.4.2), buffer constants, and control identifiers for HFMCT.
  * ============================================================================ */
 #ifdef _WIN32
   #define _CRT_SECURE_NO_WARNINGS
@@ -44,7 +44,7 @@
 #include <stdint.h>
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.4.1"
+#define APP_VERSION "0.4.2"
 #endif
 
 #define ID_EDIT_PATH        101
@@ -1389,9 +1389,9 @@ void scan_latest_session_log(const char *hellforge_root) {
 /* ============================================================================
  * SECTION 1100: LOAD ORDER ANALYZER & PLAIN-ENGLISH SUMMARY GENERATOR
  * Reads 'mods.loaded' and 'mods.problems' from the newest session's result.json,
- * counts virtual Modpack Groups separately from Individual Mods, evaluates
- * HellForge 0.5 compatibility, routes data into all 5 sidebar tabs, and ranks
- * active mods in plain English.
+ * counts virtual Modpack Groups separately from Individual Mods, trims Nexus
+ * upload timestamps for clean ranking lists, evaluates HellForge 0.5+
+ * compatibility, and routes plain-English guidance into all 5 sidebar tabs.
  * ============================================================================ */
 typedef struct {
     char id[MAX_STR];
@@ -1400,6 +1400,29 @@ typedef struct {
 } LoadOrderItem;
 
 void print_layman_summary(int using_modpack);
+
+void format_clean_mod_display(const char *raw_name, char *out_buf, size_t out_size) {
+    if (!out_buf || out_size == 0) return;
+    strncpy(out_buf, raw_name ? raw_name : "", out_size - 1);
+    out_buf[out_size - 1] = '\0';
+
+    /* Trim Nexus ISO timestamp + hash suffix (e.g., " 2026-11-27T23-55Z 8MtblTQWm.zip") */
+    for (size_t i = 0; out_buf[i] != '\0'; i++) {
+        if (out_buf[i] == ' ' &&
+            out_buf[i + 1] == '2' && out_buf[i + 2] == '0' &&
+            out_buf[i + 3] >= '0' && out_buf[i + 3] <= '9' &&
+            out_buf[i + 4] >= '0' && out_buf[i + 4] <= '9' &&
+            out_buf[i + 5] == '-') {
+            size_t len = strlen(out_buf);
+            int is_zip = (len >= 4 && hf_stricmp(out_buf + len - 4, ".zip") == 0);
+            out_buf[i] = '\0';
+            if (is_zip && strlen(out_buf) + 5 < out_size) {
+                strcat(out_buf, ".zip");
+            }
+            break;
+        }
+    }
+}
 
 int classify_mod_tier(const char *mod_name, int patch_count_for_mod) {
     if (stristr_contains(mod_name, "shared loader") || stristr_contains(mod_name, "shared-loader") ||
@@ -1432,8 +1455,8 @@ const char *get_tier_plain_reason(int tier) {
 }
 
 void print_compat_summary(void) {
-    gui_print("\n4. HELLFORGE 0.5 COMPATIBILITY & ERA CHECK\n");
-    tab_print(3, "=== HELLFORGE 0.5 COMPATIBILITY & ERA CHECK ===\n\n");
+    gui_print("\n4. HELLFORGE 0.5+ COMPATIBILITY CHECK\n");
+    tab_print(3, "=== HELLFORGE 0.5+ COMPATIBILITY CHECK ===\n\n");
 
     int hf05_count = 0, legacy_hf_count = 0, raw_vanilla_count = 0;
 
@@ -1458,8 +1481,8 @@ void print_compat_summary(void) {
               (hf05_count == compat_count && compat_count > 0) ? " (All up to date)" : "");
 
     if (legacy_hf_count > 0) {
-        gui_print("   * Legacy HellForge 0.3 / 0.4 Mods: %d mod(s) (Moderate-High Risk):\n", legacy_hf_count);
-        tab_print(3, "* Legacy HellForge 0.3 / 0.4 Mods: %d mod(s) (Moderate-High Risk):\n", legacy_hf_count);
+        gui_print("   * Older HellForge 0.3 / 0.4 Mods: %d mod(s) (Moderate-High Risk):\n", legacy_hf_count);
+        tab_print(3, "* Older HellForge 0.3 / 0.4 Mods: %d mod(s) (Moderate-High Risk):\n", legacy_hf_count);
         for (int i = 0; i < compat_count; i++) {
             ModCompatInfo *m = compat_list + i;
             if (m->has_manifest &&
@@ -1467,7 +1490,7 @@ void print_compat_summary(void) {
                  stristr_contains(m->mod_source, " 0.3") || stristr_contains(m->mod_source, " 0.4") ||
                  stristr_contains(m->mod_source, "hf0.3") || stristr_contains(m->mod_source, "hf0.4"))) {
                 const char *note = m->has_dll
-                    ? "[WARNING: Contains compiled .dll - likely incompatible with HF 0.5 SDK]"
+                    ? "[WARNING: Contains compiled .dll - likely incompatible with HF 0.5+]"
                     : "[JSON/Data mod - may still work, verify in-game]";
                 gui_print("       - %s %s\n", m->mod_source, note);
                 tab_print(3, "    - %s %s\n", m->mod_source, note);
@@ -1477,9 +1500,9 @@ void print_compat_summary(void) {
     }
 
     if (raw_vanilla_count > 0) {
-        gui_print("   * Legacy Vanilla .patch_ Mods (No HellForge manifest): %d mod(s) (Mixed Risk):\n",
+        gui_print("   * Old Pre-HellForge Mods (Raw .patch_ files): %d mod(s) (Mixed Risk):\n",
                   raw_vanilla_count);
-        tab_print(3, "* Legacy Vanilla .patch_ Mods (No HellForge manifest): %d mod(s) (Mixed Risk):\n",
+        tab_print(3, "* Old Pre-HellForge Mods (Raw .patch_ files): %d mod(s) (Mixed Risk):\n",
                   raw_vanilla_count);
         int shown = 0;
         for (int i = 0; i < compat_count; i++) {
@@ -1487,7 +1510,7 @@ void print_compat_summary(void) {
             if (!m->has_manifest && m->has_patch) {
                 const char *risk_note = m->non_manifest_patches
                     ? "[Edits core gameplay files - high crash risk if built for post-EAC retail]"
-                    : "[Cosmetic/manifest patch only - usually works in HF 0.5]";
+                    : "[Cosmetic/index patch only - usually works in HF 0.5+]";
                 if (shown < 15) gui_print("       - %s %s\n", m->mod_source, risk_note);
                 tab_print(3, "    - %s %s\n", m->mod_source, risk_note);
                 shown++;
@@ -1495,8 +1518,10 @@ void print_compat_summary(void) {
         }
         if (shown > 15) gui_print("       ... and %d more raw .patch_ mod(s)\n", shown - 15);
     } else {
-        gui_print("   * Legacy Vanilla .patch_ Mods: 0 found (All active mods use modern HellForge manifests).\n");
-        tab_print(3, "* Legacy Vanilla .patch_ Mods: 0 found (All active mods use modern HellForge manifests).\n");
+        gui_print("   * Old Pre-HellForge Mods: 0 found (All %d active mods are built for HellForge 0.5+).\n",
+                  compat_count);
+        tab_print(3, "* Old Pre-HellForge Mods: 0 found (All %d active mods are built for HellForge 0.5+).\n",
+                  compat_count);
     }
 }
 void analyze_load_order(const char *hellforge_root) {
@@ -1562,7 +1587,8 @@ void analyze_load_order(const char *hellforge_root) {
     }
     fclose(f);
 
-    gui_print("\n--- Last Launched Game Session (%d Modpack Group(s) + %d Individual Mod(s)) ---\n",
+    gui_print("\n--- Last Launched Game Session (%d Modpack Group(s) + %d Individual Mod(s)) ---\n"
+              "  (Internal mod IDs from your last game launch; matched to your .zip files in Section 3 below)\n",
               pack_group_count, individual_mod_count);
     for (int i = 0; i < individual_mod_count; i++) {
         gui_print("  %2d. %s\n", i + 1, individual_list[i]);
@@ -1638,13 +1664,15 @@ void print_layman_summary(int using_modpack) {
                     int shown = 0;
                     for (int i = 0; i < patch_count; i++) {
                         if (hf_stricmp((patch_files + i)->key, cur_hash) == 0) {
+                            char clean_disp[MAX_STR];
+                            format_clean_mod_display((patch_files + i)->mod_source, clean_disp, sizeof(clean_disp));
                             if (shown < 12) {
                                 gui_print("       - %s\n         Location: %s%c%s\n",
-                                          (patch_files + i)->mod_source, (patch_files + i)->source_dir,
+                                          clean_disp, (patch_files + i)->source_dir,
                                           PATH_SEP, (patch_files + i)->mod_source);
                             }
                             tab_print(1, "    - %s\n      Location: %s%c%s\n",
-                                      (patch_files + i)->mod_source, (patch_files + i)->source_dir,
+                                      clean_disp, (patch_files + i)->source_dir,
                                       PATH_SEP, (patch_files + i)->mod_source);
                             shown++;
                         }
@@ -1663,23 +1691,21 @@ void print_layman_summary(int using_modpack) {
     }
 
     if (manifest_mod_count >= 2) {
-        gui_print("   * [INFO] %d active mods touch the Core Game Manifest ('9ba626afa44a3aa3').\n",
+        gui_print("   * [INFO] %d active mods share the main game index ('9ba626afa44a3aa3') - completely\n"
+                  "     normal; HellForge merges independent entries automatically.\n",
                   manifest_mod_count);
-        gui_print("     This is normal for weapon, audio, and armor replacers - HellForge merges\n");
-        gui_print("     independent entries automatically unless two mods replace the exact same item.\n");
-        tab_print(1, "* [INFO] %d active mods touch the Core Game Manifest ('9ba626afa44a3aa3').\n"
-                     "  HellForge merges independent entries automatically unless two mods replace the exact same item.\n",
+        tab_print(1, "* [INFO] %d active mods share the main game index ('9ba626afa44a3aa3') - completely\n"
+                     "  normal; HellForge merges independent entries automatically.\n",
                   manifest_mod_count);
     }
 
     if (real_overlap_count == 0) {
         gui_print("   * Good news: 0 shared gameplay/asset archive overlaps were found.\n\n");
-        if (dup_id_count == 0 && runtime_warning_count == 0 && problem_id_count == 0) {
+        if (dup_id_count == 0 && runtime_warning_count == 0) {
             tab_print(1, "Good news: 0 shared asset archive overlaps or duplicate IDs were found.\n");
         }
     } else {
-        gui_print("   * Summary: %d game archive(s) are shared by multiple mods.\n", real_overlap_count);
-        gui_print("     Follow the Recommended Mod Order below so your preferred mod sits higher and wins.\n\n");
+        gui_print("\n");
     }
 
     gui_print("3. RECOMMENDED MOD ORDER (TOP = WINS, BOTTOM = LOADS FIRST)\n");
@@ -1736,8 +1762,10 @@ void print_layman_summary(int using_modpack) {
                         tab_print(2, "\n-- Tier %d: %s --\n", tier, get_tier_plain_reason(tier));
                         tier_has_items = 1;
                     }
-                    gui_print("   %2d. %s\n", rank, item->id);
-                    tab_print(2, "%2d. %s\n", rank, item->id);
+                    char clean_disp[MAX_STR];
+                    format_clean_mod_display(item->id, clean_disp, sizeof(clean_disp));
+                    gui_print("   %2d. %s\n", rank, clean_disp);
+                    tab_print(2, "%2d. %s\n", rank, clean_disp);
                     rank++;
                 }
             }
@@ -2027,13 +2055,13 @@ void run_conflict_scan(UI_WINDOW hwnd, const char *selected_path) {
     for (int pass = 0; pass < 2; pass++) {
         if (pass == 0) {
             gui_print("   * Checked %d game data file(s) across %d active mod(s):\n", patch_count, compat_count);
-            gui_print("       - %d modern HellForge mod(s) (hellforge-mod.json)\n", active_manifest_mods);
-            if (raw_patch_only_mods > 0) gui_print("       - %d legacy .patch_ mod(s)\n", raw_patch_only_mods);
+            gui_print("       - %d HellForge 0.5+ compatible mod(s)\n", active_manifest_mods);
+            if (raw_patch_only_mods > 0) gui_print("       - %d old pre-HellForge .patch_ mod(s)\n", raw_patch_only_mods);
             if (other_mods > 0) gui_print("       - %d script/data folder(s)\n", other_mods);
         } else {
             tab_print(0, "* Checked %d game data file(s) across %d active mod(s):\n", patch_count, compat_count);
-            tab_print(0, "    - %d modern HellForge mod(s) (hellforge-mod.json)\n", active_manifest_mods);
-            if (raw_patch_only_mods > 0) tab_print(0, "    - %d legacy .patch_ mod(s)\n", raw_patch_only_mods);
+            tab_print(0, "    - %d HellForge 0.5+ compatible mod(s)\n", active_manifest_mods);
+            if (raw_patch_only_mods > 0) tab_print(0, "    - %d old pre-HellForge .patch_ mod(s)\n", raw_patch_only_mods);
             if (other_mods > 0) tab_print(0, "    - %d script/data folder(s)\n", other_mods);
             tab_print(0, "\n");
         }
@@ -2555,11 +2583,107 @@ void build_gtk_ui(void) {
 #endif
 
 /* ============================================================================
- * SECTION 1500: CROSS-PLATFORM ENTRY POINT (WINMAIN & LINUX GTK3 MAIN)
- * Enforces a single running instance with a topmost popup warning on both
- * Windows (named Mutex) and Linux (flock + GTK dialog), then launches the UI.
+ * SECTION 1500: CROSS-PLATFORM ENTRY POINT & MINIATURE WINDOW TASKBAR ICON
+ * Draws a miniature replica of the dark HellForge window for the Windows
+ * Taskbar/Title Bar icon, enforces a single running instance with a topmost
+ * popup warning on Windows and Linux, and launches the main UI event loop.
  * ============================================================================ */
 #ifdef _WIN32
+HICON create_hfmct_mini_window_icon(int size) {
+    HDC hdcScreen = GetDC(NULL);
+    HDC hdcColor  = CreateCompatibleDC(hdcScreen);
+    HDC hdcMask   = CreateCompatibleDC(hdcScreen);
+
+    HBITMAP hbmColor = CreateCompatibleBitmap(hdcScreen, size, size);
+    HBITMAP hbmMask  = CreateBitmap(size, size, 1, 1, NULL);
+
+    HGDIOBJ oldColor = SelectObject(hdcColor, hbmColor);
+    HGDIOBJ oldMask  = SelectObject(hdcMask, hbmMask);
+
+    RECT rcFull = { 0, 0, size, size };
+    HBRUSH hBlack = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    FillRect(hdcMask, &rcFull, hBlack);
+
+    /* 1. Obsidian Base + Slate Border */
+    HBRUSH hBg = CreateSolidBrush(RGB(12, 13, 16));
+    HPEN hPen  = CreatePen(PS_SOLID, 1, RGB(65, 72, 86));
+    HGDIOBJ oB = SelectObject(hdcColor, hBg);
+    HGDIOBJ oP = SelectObject(hdcColor, hPen);
+    Rectangle(hdcColor, 0, 0, size, size);
+    SelectObject(hdcColor, oB);
+    SelectObject(hdcColor, oP);
+    DeleteObject(hBg);
+    DeleteObject(hPen);
+
+    /* 2. Left Sidebar + White/Red Brand Strip + Active Red Tab Bar */
+    int side_w = (size * 26) / 100;
+    if (side_w < 4) side_w = 4;
+    RECT rcSide = { 1, 1, side_w, size - 1 };
+    HBRUSH hSide = CreateSolidBrush(RGB(20, 23, 29));
+    FillRect(hdcColor, &rcSide, hSide);
+    DeleteObject(hSide);
+
+    RECT rcBrandW = { 2, 3, 2 + (side_w / 2), 5 };
+    FillRect(hdcColor, &rcBrandW, (HBRUSH)GetStockObject(WHITE_BRUSH));
+
+    HBRUSH hRed = CreateSolidBrush(RGB(232, 76, 61));
+    RECT rcBrandR = { 2 + (side_w / 2), 3, side_w - 1, 5 };
+    FillRect(hdcColor, &rcBrandR, hRed);
+
+    RECT rcTabBar = { 1, (size * 30) / 100, 3, (size * 44) / 100 };
+    FillRect(hdcColor, &rcTabBar, hRed);
+
+    /* 3. Top Search Bar + Red Scan Button */
+    int main_x = side_w + 2;
+    int top_h  = (size * 18) / 100;
+    if (top_h < 3) top_h = 3;
+    RECT rcSearch = { main_x, 2, size - 2 - ((size * 22) / 100), 2 + top_h };
+    HBRUSH hCard = CreateSolidBrush(RGB(28, 32, 40));
+    FillRect(hdcColor, &rcSearch, hCard);
+
+    RECT rcScanBtn = { rcSearch.right + 1, 2, size - 2, 2 + top_h };
+    FillRect(hdcColor, &rcScanBtn, hRed);
+    DeleteObject(hRed);
+
+    /* 4. Diagnostic Metric Cards Row */
+    int card_y = 2 + top_h + 2;
+    int card_h = (size * 16) / 100;
+    if (card_h < 2) card_h = 2;
+    RECT rcCards = { main_x, card_y, size - 2, card_y + card_h };
+    FillRect(hdcColor, &rcCards, hCard);
+    DeleteObject(hCard);
+
+    /* 5. Main Dark Report Pane + Green Status Lines */
+    int out_y = card_y + card_h + 2;
+    RECT rcOut = { main_x, out_y, size - 2, size - 2 };
+    HBRUSH hOut = CreateSolidBrush(RGB(17, 20, 26));
+    FillRect(hdcColor, &rcOut, hOut);
+    DeleteObject(hOut);
+
+    HBRUSH hGreen = CreateSolidBrush(RGB(46, 204, 113));
+    for (int ly = out_y + 2; ly < size - 3; ly += 3) {
+        RECT rcLine = { main_x + 2, ly, size - 4 - ((ly * 3) % 5), ly + 1 };
+        if (rcLine.right > rcLine.left) FillRect(hdcColor, &rcLine, hGreen);
+    }
+    DeleteObject(hGreen);
+
+    SelectObject(hdcColor, oldColor);
+    SelectObject(hdcMask, oldMask);
+
+    ICONINFO ii = {0};
+    ii.fIcon    = TRUE;
+    ii.hbmMask  = hbmMask;
+    ii.hbmColor = hbmColor;
+    HICON hIcon = CreateIconIndirect(&ii);
+
+    DeleteObject(hbmColor);
+    DeleteObject(hbmMask);
+    DeleteDC(hdcColor);
+    DeleteDC(hdcMask);
+    ReleaseDC(NULL, hdcScreen);
+    return hIcon;
+}
+
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
     (void)hPrevInstance;
     (void)lpCmdLine;
@@ -2584,13 +2708,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 
+    HICON hIconBig   = create_hfmct_mini_window_icon(32);
+    HICON hIconSmall = create_hfmct_mini_window_icon(16);
+
     WNDCLASSA wc = {0};
     wc.lpfnWndProc   = WindowProc;
     wc.hInstance     = hInstance;
     wc.lpszClassName = CLASS_NAME;
     wc.hbrBackground = NULL;
     wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
-    wc.hIcon         = LoadIcon(NULL, IDI_APPLICATION);
+    wc.hIcon         = hIconBig ? hIconBig : LoadIcon(NULL, IDI_APPLICATION);
     RegisterClassA(&wc);
 
     HWND hwnd = CreateWindowExA(
@@ -2601,10 +2728,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     );
 
     if (!hwnd) {
+        if (hIconBig)   DestroyIcon(hIconBig);
+        if (hIconSmall) DestroyIcon(hIconSmall);
         CoUninitialize();
         if (hMutex != NULL) { ReleaseMutex(hMutex); CloseHandle(hMutex); }
         return 0;
     }
+
+    if (hIconBig)   SendMessageA(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)hIconBig);
+    if (hIconSmall) SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hIconSmall);
 
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);
@@ -2615,6 +2747,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         DispatchMessageA(&msg);
     }
 
+    if (hIconBig)   DestroyIcon(hIconBig);
+    if (hIconSmall) DestroyIcon(hIconSmall);
     CoUninitialize();
     if (hMutex != NULL) { ReleaseMutex(hMutex); CloseHandle(hMutex); }
     return 0;
