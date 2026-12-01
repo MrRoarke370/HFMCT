@@ -625,8 +625,8 @@ typedef struct {
 } BitStream;
 
 typedef struct {
-    uint16_t counts;
-    uint16_t symbols;
+    uint16_t counts[16];
+    uint16_t symbols[288];
 } HuffTree;
 
 uint32_t bs_read_bits(BitStream *bs, int n) {
@@ -642,7 +642,7 @@ uint32_t bs_read_bits(BitStream *bs, int n) {
 }
 
 void build_huff_tree(HuffTree *tree, const uint8_t *lengths, int num_syms) {
-    uint16_t offs = {0};
+    uint16_t offs[16] = {0};
     for (int i = 0; i < 16; i++) *(tree->counts + i) = 0;
     for (int i = 0; i < num_syms; i++) {
         uint8_t l = *(lengths + i);
@@ -677,23 +677,23 @@ int decode_huff_sym(BitStream *bs, const HuffTree *tree) {
 }
 
 size_t inflate_raw_deflate(const uint8_t *comp, size_t comp_len, uint8_t *out, size_t out_cap) {
-    static const uint16_t len_base = {
+    static const uint16_t len_base[29] = {
         3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
         35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
     };
-    static const uint8_t len_extra = {
+    static const uint8_t len_extra[29] = {
         0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
         3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
     };
-    static const uint16_t dist_base = {
+    static const uint16_t dist_base[30] = {
         1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
         257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
     };
-    static const uint8_t dist_extra = {
+    static const uint8_t dist_extra[30] = {
         0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
         7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
     };
-    static const uint8_t cl_order = {
+    static const uint8_t cl_order[19] = {
         16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
     };
 
@@ -716,8 +716,8 @@ size_t inflate_raw_deflate(const uint8_t *comp, size_t comp_len, uint8_t *out, s
             bs.byte_pos += len;
             out_pos += len;
         } else if (btype == 1 || btype == 2) {
-            uint8_t lit_lens = {0};
-            uint8_t dist_lens = {0};
+            uint8_t lit_lens[288] = {0};
+            uint8_t dist_lens[32] = {0};
             int nlit = 288, ndist = 32;
 
             if (btype == 1) {
@@ -730,14 +730,14 @@ size_t inflate_raw_deflate(const uint8_t *comp, size_t comp_len, uint8_t *out, s
                 nlit = (int)bs_read_bits(&bs, 5) + 257;
                 ndist = (int)bs_read_bits(&bs, 5) + 1;
                 int nclen = (int)bs_read_bits(&bs, 4) + 4;
-                uint8_t cl_lens = {0};
+                uint8_t cl_lens[19] = {0};
                 for (int i = 0; i < nclen; i++) {
                     *(cl_lens + *(cl_order + i)) = (uint8_t)bs_read_bits(&bs, 3);
                 }
                 HuffTree cl_tree;
                 build_huff_tree(&cl_tree, cl_lens, 19);
 
-                uint8_t all_lens = {0};
+                uint8_t all_lens[320] = {0};
                 int idx = 0, total = nlit + ndist;
                 while (idx < total) {
                     int sym = decode_huff_sym(&bs, &cl_tree);
@@ -796,7 +796,7 @@ void parse_json_buffer(const char *json_text, size_t json_len, const char *mod_s
     if (!json_text || json_len == 0) return;
 
     char found_id[MAX_STR] = {0};
-    char found_hf = {0};
+    char found_hf[64] = {0};
     char line[LINE_BUF];
     size_t pos = 0;
 
@@ -838,7 +838,7 @@ void extract_and_parse_zip_manifest(FILE *f, uint32_t local_hdr_offset,
     int64_t saved_pos = _ftelli64(f);
     _fseeki64(f, (int64_t)local_hdr_offset, SEEK_SET);
 
-    uint8_t lhdr;
+    uint8_t lhdr[30];
     if (fread(lhdr, 1, 30, f) != 30 ||
         *(lhdr + 0) != 0x50 || *(lhdr + 1) != 0x4b ||
         *(lhdr + 2) != 0x03 || *(lhdr + 3) != 0x04) {
@@ -912,7 +912,7 @@ void scan_zip_archive(const char *zip_path, const char *zip_name) {
 
     _fseeki64(f, (int64_t)cd_offset, SEEK_SET);
     for (uint16_t i = 0; i < total_entries; i++) {
-        uint8_t hdr;
+        uint8_t hdr[46];
         if (fread(hdr, 1, 46, f) != 46) break;
         if (*(hdr + 0) != 0x50 || *(hdr + 1) != 0x4b ||
             *(hdr + 2) != 0x01 || *(hdr + 3) != 0x02) break;
