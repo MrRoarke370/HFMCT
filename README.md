@@ -1,4 +1,4 @@
-# HFMCT — HellForge Mod Conflict Tool v0.2.5
+# HFMCT — HellForge Mod Conflict Tool v0.2.6
 
 A lightweight, native Windows C utility for detecting mod conflicts, duplicate mod IDs, binary patch overlaps, HellForge 0.5 compatibility risks, runtime collisions, and load-order issues in **Helldivers 2** installations using **HellForge**.
 
@@ -6,7 +6,7 @@ A lightweight, native Windows C utility for detecting mod conflicts, duplicate m
 
 ## Download (Pre-Built Windows Executable)
 
-Download the latest compiled `.exe` directly from the <strong><a href="https://github.com&#47;MrRoarke370&#47;HFMCT&#47;releases&#47;latest">Releases Page</a></strong> under **Assets** (e.g., `HFMCT-v0.2.5.exe`).
+Download the latest compiled `.exe` directly from the <strong><a href="https://github.com&#47;MrRoarke370&#47;HFMCT&#47;releases&#47;latest">Releases Page</a></strong> under **Assets** (e.g., `HFMCT-v0.2.6.exe`).
 
 > **Note on Browser / Windows SmartScreen Warnings:** Because `HFMCT` is a free, open-source community utility without a paid commercial code-signing certificate, Chrome, Edge, and Windows Defender SmartScreen may display an *"unrecognized app"* or *"isn't commonly downloaded"* warning on newly released versions.
 > * **Browser:** Click **Keep** → **Keep anyway** (or press `Ctrl + J` in Chrome to keep the download).
@@ -19,7 +19,7 @@ Download the latest compiled `.exe` directly from the <strong><a href="https://g
 
 * **Native Windows GUI:** Browse for either your root HellForge folder (e.g., `D:\HellForge`) or any mods directory directly (such as `D:\HellForge\mods` or `0.5.0mods`)—the tool resolves paths automatically and skips HellForge's internal `.unpacked` cache folder and built-in system modules (`hell-forge`, `hellforge-editor`, `zz.local.stats`, `vanilla-plus`, `HD2Runtime`).
 * **Active-Mod Toggled Filter with Modpack Fallback:** Reads HellForge's profiles, packs, config files, and newest session `result.json` (`mods.loaded`) so disabled mods sitting in `\mods` are skipped automatically—while falling back safely when mods are compiled inside a HellForge Modpack (`pack.<uuid>`).
-* **Unpacked & `.zip` Archive Scanning:** Recursively scans unpacked mod folders and reads the binary Central Directory of `.zip` archives (using Windows' built-in `tar.exe` to inspect `hellforge-mod.json` without extracting files).
+* **Pure In-Memory `.zip` & Unpacked Scanning (Zero External Processes):** Recursively scans unpacked mod folders and reads the binary Central Directory of `.zip` archives, decompressing `hellforge-mod.json` directly in memory via Windows `ntdll.dll` (`RtlDecompressBuffer`) without spawning `cmd.exe` or `tar.exe`.
 * **Duplicate Mod ID & Version Detection with Full Paths:** Flags multiple mods or multiple versions of the same mod sharing an identical `"id"` in `hellforge-mod.json` and prints the exact directory path of every conflicting file.
 * **Smart `.patch_` Overlap Grouping (`[INFO]` vs. `[REAL OVERLAP]`) & Native `WinINet` `HD2SDK` Archive Labels:** Separates normal Core Game Manifest (`9ba626afa44a3aa3`) edits from direct asset/gameplay archive collisions, prints exact mod folder locations, and resolves 16-character archive hashes into human-readable asset labels via **HD2SDK-CommunityEdition** hashlists using native Windows `WinINet` APIs.
 * **HellForge 0.5 Compatibility & Era Check:** Inspects `hellforge-mod.json` target/SDK fields, compiled `.dll` plugins, and raw `.patch_` footprints to categorize mods into:
@@ -27,20 +27,20 @@ Download the latest compiled `.exe` directly from the <strong><a href="https://g
   * **Legacy HellForge 0.3 / 0.4 Format** *(flagging compiled `.dll` plugins at high risk of SDK mismatch)*
   * **Raw Vanilla `.patch_` Mods (Pre/Post-EAC Mixed Risk)** *(distinguishing cosmetic manifest patches from core entity/gameplay archive edits)*
 * **Latest Session Runtime Log Parser:** Automatically locates the newest session folder under `<HellForge>\logs\sessions` and scans `modloader.log` for conflict, collision, overwrite, and refusal warnings while ignoring benign `"0 refused"` / `"0 failed"` summaries.
-* **Plain-English Summary, Closing Recap & 5-Tier Modpack Load-Order Guide:** Translates technical hashes, scan totals, and `result.json` session data into an easy-to-read plain-English breakdown and recommends a **Top → Bottom** load order for all scanned active mods—even when grouped inside a HellForge Modpack (`pack.<uuid>`):
+* **Plain-English Summary, Itemized Closing Recap & 5-Tier Modpack Load-Order Guide:** Translates technical hashes, scan totals, and `result.json` session data into an easy-to-read plain-English breakdown—including an itemized recap of every flagged issue at the bottom—and recommends a **Top → Bottom** load order for all scanned active mods (even when grouped inside a HellForge Modpack `pack.<uuid>`):
   0. **In-Game F8 Local Stats** *(Always highest priority automatically)*
   1. **Custom Overrides / F8 Stat Exports / Compatibility Patches** *(Top — Highest Priority)*
   2. **Visuals / HUD+ / Sight & Scope Mods**
   3. **Standalone Gameplay & Stratagem Packs**
   4. **Broad Overhauls & Megapacks** *(e.g., Vanilla Plus Megapack)*
   5. **Shared Loaders & Frameworks** *(Bottom — Loads First)*
-* **Zero External Dependencies:** Uses only standard C headers, the Windows SDK (`windows.h`, `shlobj.h`, `wininet.h`), and Windows' built-in `tar.exe`.
+* **Zero External Dependencies:** Uses only standard C headers and native Windows SDK libraries (`windows.h`, `shlobj.h`, `wininet.h`, `ntdll.dll`).
 
 ---
 
 ## How to Use
 
-1. Launch **`HFMCT-v0.2.4.exe`**.
+1. Launch **`HFMCT-v0.2.6.exe`**.
 2. Click **Browse...** and select your HellForge folder (e.g., `D:\HellForge`) or your `mods` subfolder (`D:\HellForge\mods`).
 3. Click **Scan for Conflicts**.
 4. Review the technical findings, the **Plain-English Summary**, and the **Plain-English Scan Recap** directly inside the window, or click **Copy Results** to copy the full report to your clipboard.
@@ -48,8 +48,14 @@ Download the latest compiled `.exe` directly from the <strong><a href="https://g
 > **Load Order Tip:** In HellForge's **Mods** tab, **top wins** and **bottom loads first**. If your mods are grouped into a Modpack, open that Modpack and arrange them from top to bottom following the recommended order.
 
 ---
-
 ## Release History & Changelog
+
+### `v0.2.6` — Pure In-Memory `.zip` Decompression & Itemized Plain-English Recap
+* **Pure In-Memory `.zip` Manifest Decompression:** Replaced `_popen("tar -xOf ...")` with native in-memory Deflate decompression via Windows `ntdll.dll` (`RtlDecompressBuffer`), scanning `.zip` archives faster with zero child processes (`cmd.exe` / `tar.exe`) to eliminate false-positive antivirus heuristics.
+* **Itemized Plain-English Closing Recap:** Categorized flagged issues into duplicate mod IDs, direct asset archive overlaps, and runtime/load warnings, listing each overlapping archive by name directly inside the `SCAN COMPLETE` recap.
+
+### `v0.2.5` — Complete Active Mod Accounting in Closing Recap
+* **100% Mod Count Breakdown:** Added accounting for standalone script/data folders alongside `hellforge-mod.json` mods and raw `.patch_` mods so sub-bullet totals always match the total active mods scanned.
 
 ### `v0.2.4` — Plain-English Closing Recap, Accurate Issue Counts & `hellforge-editor` Filter
 * **Plain-English Scan Complete Recap:** Replaced the terse closing status line with a plain-English breakdown explaining total active mods scanned (`hellforge-mod.json` vs. raw `.patch_` mods), total binary game archive targets inspected, and exact flagged issue counts.
