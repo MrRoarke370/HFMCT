@@ -15,7 +15,7 @@
 #include <stdint.h>
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.3.5"
+#define APP_VERSION "0.3.6"
 #endif
 
 #define ID_EDIT_PATH        101
@@ -49,8 +49,8 @@
 /* ============================================================================
  * SECTION 200: DATA STRUCTURES, GLOBAL STATE & DARK THEME BUFFERS
  * Stores discovered mod IDs, binary patch hashes, full source directory paths,
- * HellForge 0.5 compatibility metadata, active-mod whitelist & problem IDs,
- * HD2SDK archive ID labels, per-tab output buffers, and Win32 GDI handles.
+ * HellForge 0.5 compatibility metadata, active-mod whitelist, skipped mod
+ * names, problem IDs, HD2SDK archive labels, tab buffers, and GDI handles.
  * ============================================================================ */
 typedef struct {
     char key[MAX_STR];
@@ -81,6 +81,8 @@ int compat_count = 0;
 char active_tokens[MAX_ENTRIES][MAX_STR];
 int active_token_count = 0;
 int active_filter_enabled = 0;
+
+char skipped_mods[MAX_ENTRIES][MAX_STR];
 int skipped_inactive_count = 0;
 
 char problem_ids[MAX_ENTRIES][MAX_STR];
@@ -541,6 +543,30 @@ int is_mod_toggled_active(const char *mod_filename, const char *mod_id_opt) {
  * and file-type footprints (.dll, .lua, .json, .patch_), promoting mods to
  * active when their internal hellforge-mod.json ID matches result.json.
  * ============================================================================ */
+void track_skipped_mod(const char *mod_source) {
+    if (!mod_source || *mod_source == '\0') return;
+    for (int i = 0; i < skipped_inactive_count; i++) {
+        if (_stricmp(skipped_mods[i], mod_source) == 0) return;
+    }
+    if (skipped_inactive_count < MAX_ENTRIES) {
+        strncpy(skipped_mods[skipped_inactive_count], mod_source, MAX_STR - 1);
+        skipped_mods[skipped_inactive_count][MAX_STR - 1] = '\0';
+        skipped_inactive_count++;
+    }
+}
+
+void untrack_skipped_mod(const char *mod_source) {
+    for (int i = 0; i < skipped_inactive_count; i++) {
+        if (_stricmp(skipped_mods[i], mod_source) == 0) {
+            for (int j = i; j < skipped_inactive_count - 1; j++) {
+                strcpy(skipped_mods[j], skipped_mods[j + 1]);
+            }
+            skipped_inactive_count--;
+            return;
+        }
+    }
+}
+
 ModCompatInfo *get_or_add_compat(const char *mod_source) {
     for (int i = 0; i < compat_count; i++) {
         if (_stricmp((compat_list + i)->mod_source, mod_source) == 0) {
@@ -574,7 +600,7 @@ void register_mod_file_feature(const char *mod_source, const char *entry_name, i
 void register_mod_id(const char *id, const char *mod_source) {
     if (scan_manifest_only && is_mod_toggled_active(mod_source, id)) {
         scan_manifest_only = 0;
-        if (skipped_inactive_count > 0) skipped_inactive_count--;
+        untrack_skipped_mod(mod_source);
     }
 
     if (!scan_manifest_only) {
@@ -1533,7 +1559,12 @@ void print_layman_summary(int using_modpack) {
                             shown++;
                         }
                     }
-                    tab_print(1, "\n");
+                    gui_print("     -> Plain-English Note: Usually NOT a crash. If these mods edit separate items\n"
+                              "        inside this archive, both work. If both edit the exact same item/stat,\n"
+                              "        whichever mod sits HIGHER in HellForge wins and overwrites the lower one.\n");
+                    tab_print(1, "  -> Plain-English Note: Usually NOT a crash. If these mods edit separate items\n"
+                                 "     inside this archive, both work. If both edit the exact same item/stat,\n"
+                                 "     whichever mod sits HIGHER in HellForge wins and overwrites the lower one.\n\n");
                     if (shown > 12) gui_print("       ... and %d more mod(s)\n", shown - 12);
                 }
             }
@@ -1557,9 +1588,8 @@ void print_layman_summary(int using_modpack) {
             tab_print(1, "Good news: 0 direct asset archive conflicts or duplicate IDs were found.\n");
         }
     } else {
-        gui_print("   * What this means: %d specific game archive(s) are edited by multiple mods.\n", real_overlap_count);
-        gui_print("     Whichever mod sits HIGHER in your HellForge list wins for that file, and\n");
-        gui_print("     the lower mod's edits to that specific file will be overwritten.\n\n");
+        gui_print("   * What this means: %d specific game archive(s) are shared by multiple mods.\n", real_overlap_count);
+        gui_print("     Use the Recommended Mod Order below so your preferred mod sits higher and wins.\n\n");
     }
 
     gui_print("3. RECOMMENDED MOD ORDER (TOP = WINS, BOTTOM = LOADS FIRST)\n");
@@ -1690,8 +1720,8 @@ void save_report_to_file(HWND hwnd) {
  * SECTION 1300: MASTER SCAN CONTROLLER (TRIGGERED BY "SCAN" BUTTON)
  * Resets previous results and all 5 sidebar tab buffers, scans active mods
  * for asset overlaps while checking ALL mod manifests (including disabled/
- * refused mods) to catch duplicate IDs like pack.pack, checks session logs
- * and HellForge 0.5 compatibility, and refreshes the HellForge dark UI.
+ * refused mods) to catch duplicate IDs like pack.pack, lists skipped inactive
+ * files by name/path, and refreshes the HellForge dark UI.
  * ============================================================================ */
 void run_conflict_scan(HWND hwnd, const char *selected_path) {
     id_count              = 0;
@@ -1764,8 +1794,9 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
 
     gui_print("=== Scanning Active Mods in: %s ===\n", target_mods_dir);
     if (active_filter_enabled) {
-        gui_print("Filter: Active HellForge mods only for asset overlaps (%d active entries loaded).\n"
-                  "        (All mod manifests are still checked for duplicate/problem IDs like pack.pack)\n\n",
+        gui_print("Filter: Active HellForge mods only for asset overlaps (%d active session entries loaded).\n"
+                  "        (Note: HellForge's UI count also includes built-in mods & virtual modpack wrappers;\n"
+                  "         all mod manifests are still checked for duplicate/problem IDs like pack.pack.)\n\n",
                   active_token_count);
     } else {
         gui_print("Filter: No active session/config filter found; scanning all non-built-in mods.\n\n");
@@ -1777,7 +1808,7 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
 
         int is_active = is_mod_toggled_active(fd.cFileName, NULL);
         if (!is_active) {
-            skipped_inactive_count++;
+            track_skipped_mod(fd.cFileName);
             scan_manifest_only = 1;
         } else {
             scan_manifest_only = 0;
@@ -1797,8 +1828,18 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
     FindClose(hFind);
     scan_manifest_only = 0;
     if (skipped_inactive_count > 0) {
-        gui_print("Skipped asset overlap scanning for %d inactive/refused mod(s) in %s.\n",
+        gui_print("Skipped asset overlap scanning for %d inactive/unlaunched mod(s) in %s:\n",
                   skipped_inactive_count, target_mods_dir);
+        tab_print(0, "=== SKIPPED INACTIVE / UNLAUNCHED MODS (%d) ===\n", skipped_inactive_count);
+        for (int s = 0; s < skipped_inactive_count; s++) {
+            gui_print("   - %s\n     Location: %s\\%s\n",
+                      skipped_mods[s], target_mods_dir, skipped_mods[s]);
+            tab_print(0, "  - %s\n    Location: %s\\%s\n",
+                      skipped_mods[s], target_mods_dir, skipped_mods[s]);
+        }
+        gui_print("   (Note: Mods toggled ON in HellForge after your last game launch won't appear in\n"
+                  "    result.json until you launch Helldivers 2 once via HellForge.)\n\n");
+        tab_print(0, "\n");
     }
     if (conflict_count == 0) {
         gui_print("No duplicate mod IDs or direct asset overlaps detected among active mods.\n");
@@ -1824,7 +1865,7 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
 
     for (int pass = 0; pass < 2; pass++) {
         if (pass == 0) {
-            gui_print("   * Scanned %d active mod(s) total (plus %d total manifest IDs checked):\n",
+            gui_print("   * Scanned %d active mod archive(s)/folder(s) (plus %d total manifest IDs checked):\n",
                       compat_count, id_count);
             gui_print("       - %d active mod(s) with a HellForge manifest (hellforge-mod.json)\n", active_manifest_mods);
             gui_print("       - %d raw .patch_ mod(s) without a HellForge manifest\n", raw_patch_only_mods);
@@ -1833,7 +1874,7 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
             }
             gui_print("   * Inspected %d binary .patch_ game archive target(s) across active mods.\n", patch_count);
         } else {
-            tab_print(0, "* Scanned %d active mod(s) total (plus %d total manifest IDs checked):\n",
+            tab_print(0, "* Scanned %d active mod archive(s)/folder(s) (plus %d total manifest IDs checked):\n",
                       compat_count, id_count);
             tab_print(0, "    - %d active mod(s) with a HellForge manifest (hellforge-mod.json)\n", active_manifest_mods);
             tab_print(0, "    - %d raw .patch_ mod(s) without a HellForge manifest\n", raw_patch_only_mods);
