@@ -15,7 +15,7 @@
 #include <stdint.h>
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.3.1"
+#define APP_VERSION "0.3.2"
 #endif
 
 #define ID_EDIT_PATH        101
@@ -151,6 +151,10 @@ void switch_active_tab(HWND hwnd, int new_tab) {
             SetWindowTextA(hEditOutput, *tab_buffers[active_tab] ? tab_buffers[active_tab] :
                            "Select your HellForge folder above and click 'Scan for Conflicts'.");
         }
+    }
+    for (int i = 0; i < 5; i++) {
+        HWND hTab = GetDlgItem(hwnd, ID_TAB_OVERVIEW + i);
+        if (hTab) InvalidateRect(hTab, NULL, FALSE);
     }
     InvalidateRect(hwnd, NULL, FALSE);
 }
@@ -1458,8 +1462,8 @@ void print_layman_summary(int using_modpack) {
 /* ============================================================================
  * SECTION 1200: CLIPBOARD COPY & SAVE REPORT (.TXT) HELPERS
  * Places the full plain-English report onto the Windows clipboard when the
- * user clicks "Copy Results", or writes a timestamped .txt report via the
- * native Windows Save File dialog when the user clicks "Save .txt".
+ * user clicks "Copy", or writes a version-tagged .txt report via the native
+ * Windows Save File dialog when the user clicks "Save .txt".
  * ============================================================================ */
 void copy_results_to_clipboard(HWND hwnd) {
     if (output_len == 0) return;
@@ -1490,7 +1494,9 @@ void save_report_to_file(HWND hwnd) {
         return;
     }
 
-    char file_path[MAX_PATH] = "HFMCT_Scan_Report.txt";
+    char file_path[MAX_PATH];
+    snprintf(file_path, sizeof(file_path), "HFMCT_v%s_Scan_Report.txt", APP_VERSION);
+
     OPENFILENAMEA ofn = {0};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner   = hwnd;
@@ -2018,6 +2024,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 MoveWindow(GetDlgItem(hwnd, ID_BTN_COPY),   w - 160, 39, 64, 28, TRUE);
                 MoveWindow(GetDlgItem(hwnd, ID_BTN_SAVE),   w - 88,  39, 76, 28, TRUE);
                 MoveWindow(hEditOutput, 214, 172, w - 236, h - 194, TRUE);
+
+                InvalidateRect(hwnd, NULL, FALSE);
+                InvalidateRect(GetDlgItem(hwnd, ID_BTN_BROWSE), NULL, FALSE);
+                InvalidateRect(GetDlgItem(hwnd, ID_BTN_SCAN),   NULL, FALSE);
+                InvalidateRect(GetDlgItem(hwnd, ID_BTN_COPY),   NULL, FALSE);
+                InvalidateRect(GetDlgItem(hwnd, ID_BTN_SAVE),   NULL, FALSE);
             }
             return 0;
         }
