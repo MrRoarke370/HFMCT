@@ -15,7 +15,7 @@
 #include <stdint.h>
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.3.3"
+#define APP_VERSION "0.3.4"
 #endif
 
 #define ID_EDIT_PATH        101
@@ -49,8 +49,8 @@
 /* ============================================================================
  * SECTION 200: DATA STRUCTURES, GLOBAL STATE & DARK THEME BUFFERS
  * Stores discovered mod IDs, binary patch hashes, full source directory paths,
- * HellForge 0.5 compatibility metadata, active-mod whitelist entries, HD2SDK
- * archive ID labels, per-tab output buffers, and Win32 GDI handles.
+ * HellForge 0.5 compatibility metadata, active-mod whitelist & problem IDs,
+ * HD2SDK archive ID labels, per-tab output buffers, and Win32 GDI handles.
  * ============================================================================ */
 typedef struct {
     char key[MAX_STR];
@@ -82,6 +82,11 @@ char active_tokens[MAX_ENTRIES][MAX_STR];
 int active_token_count = 0;
 int active_filter_enabled = 0;
 int skipped_inactive_count = 0;
+
+char problem_ids[MAX_ENTRIES][MAX_STR];
+int problem_id_count = 0;
+
+int scan_manifest_only = 0;
 
 Entry archive_names[MAX_ENTRIES];
 int archive_name_count = 0;
@@ -298,12 +303,25 @@ void init_hd2sdk_hashlists(void) {
 }
 
 /* ============================================================================
- * SECTION 500: ACTIVE MOD TOGGLED-STATE LOADER
- * Reads active/enabled mods from the newest session's result.json first so
- * inactive saved profiles/packs are excluded. Falls back to root/AppData
- * config JSON files only if no session result.json exists yet.
+ * SECTION 500: ACTIVE MOD TOGGLED-STATE & PROBLEM ID LOADER
+ * Reads active/enabled mods and blocked/problem IDs (such as pack.pack) from
+ * the newest session's result.json first so inactive saved profiles/packs
+ * are excluded from asset overlap checks while problem IDs remain tracked.
  * ============================================================================ */
 int resolved_individual_mod_tokens = 0;
+
+void add_problem_id_token(const char *token) {
+    if (!token || *token == '\0') return;
+    if (is_hellforge_builtin(token)) return;
+    for (int i = 0; i < problem_id_count; i++) {
+        if (_stricmp(problem_ids[i], token) == 0) return;
+    }
+    if (problem_id_count < MAX_ENTRIES) {
+        strncpy(problem_ids[problem_id_count], token, MAX_STR - 1);
+        problem_ids[problem_id_count][MAX_STR - 1] = '\0';
+        problem_id_count++;
+    }
+}
 
 void add_active_token(const char *token, int is_pack_uuid) {
     if (!token || *token == '\0') return;
@@ -328,25 +346,49 @@ void parse_active_json_file(const char *filepath) {
     char line[LINE_BUF];
     int in_loaded = 0;
     int in_disabled = 0;
+    int in_problems = 0;
 
     while (fgets(line, sizeof(line), f)) {
+        if (strstr(line, "\"problems\"")) {
+            in_loaded = 0;
+            in_disabled = 0;
+            in_problems = 1;
+            continue;
+        }
         if (strstr(line, "\"loaded\"") || strstr(line, "\"enabled\"") ||
             strstr(line, "\"activeMods\"") || strstr(line, "\"mods\"")) {
             in_loaded = 1;
             in_disabled = 0;
+            in_problems = 0;
             continue;
         }
-        if (strstr(line, "\"disabled\"") || strstr(line, "\"problems\"")) {
+        if (strstr(line, "\"disabled\"")) {
             in_loaded = 0;
             in_disabled = 1;
+            in_problems = 0;
             continue;
         }
         if (strchr(line, ']')) {
             in_loaded = 0;
             in_disabled = 0;
+            in_problems = 0;
         }
 
-        if (in_loaded && !in_disabled) {
+        if (in_problems) {
+            char *pos = strstr(line, "\"id\"");
+            char *q1 = pos ? strchr(pos + 4, '"') : strchr(line, '"');
+            if (q1) {
+                char *q2 = strchr(q1 + 1, '"');
+                if (q2 && (q2 - q1 - 1) > 0 && (q2 - q1 - 1) < MAX_STR) {
+                    char tok[MAX_STR] = {0};
+                    strncpy(tok, q1 + 1, (size_t)(q2 - q1 - 1));
+                    if (_stricmp(tok, "id") != 0 && _stricmp(tok, "reason") != 0 &&
+                        _stricmp(tok, "error") != 0 && _stricmp(tok, "problems") != 0) {
+                        add_problem_id_token(tok);
+                    }
+                }
+            }
+        } else if (in_loaded && !in_disabled) {
             if (strstr(line, "\"enabled\": false") || strstr(line, "\"enabled\":false")) {
                 continue;
             }
@@ -390,6 +432,7 @@ void load_active_mod_whitelist(const char *hellforge_root) {
     active_token_count = 0;
     active_filter_enabled = 0;
     skipped_inactive_count = 0;
+    problem_id_count = 0;
     resolved_individual_mod_tokens = 0;
 
     int found_session_result = 0;
@@ -479,7 +522,7 @@ int is_mod_toggled_active(const char *mod_filename, const char *mod_id_opt) {
  * SECTION 600: CONFLICT & COMPATIBILITY REGISTRATION HELPERS
  * Records mod IDs, base 16-character archive hashes, source directory paths,
  * and file-type footprints (.dll, .lua, .json, .patch_), routing duplicate ID
- * alerts to both the Full Report and the '02 OVERLAPS' sidebar tab.
+ * and result.json problem-ID alerts to both Full Report and '02 OVERLAPS'.
  * ============================================================================ */
 ModCompatInfo *get_or_add_compat(const char *mod_source) {
     for (int i = 0; i < compat_count; i++) {
@@ -499,6 +542,7 @@ ModCompatInfo *get_or_add_compat(const char *mod_source) {
 }
 
 void register_mod_file_feature(const char *mod_source, const char *entry_name, int year) {
+    if (scan_manifest_only) return;
     ModCompatInfo *info = get_or_add_compat(mod_source);
     if (!info) return;
 
@@ -511,8 +555,29 @@ void register_mod_file_feature(const char *mod_source, const char *entry_name, i
 }
 
 void register_mod_id(const char *id, const char *mod_source) {
-    ModCompatInfo *info = get_or_add_compat(mod_source);
-    if (info) info->has_manifest = 1;
+    if (!scan_manifest_only) {
+        ModCompatInfo *info = get_or_add_compat(mod_source);
+        if (info) info->has_manifest = 1;
+    }
+
+    int is_flagged_problem = 0;
+    for (int p = 0; p < problem_id_count; p++) {
+        if (_stricmp(problem_ids[p], id) == 0) {
+            is_flagged_problem = 1;
+            break;
+        }
+    }
+
+    if (is_flagged_problem) {
+        gui_print("[PROBLEM ID MATCH] Blocked/problem mod ID '%s' is located in:\n"
+                  "                   %s\\%s%s\n",
+                  id, active_scan_dir, mod_source,
+                  scan_manifest_only ? " (Currently inactive/refused)" : "");
+        tab_print(1, "[PROBLEM ID MATCH] Blocked/problem mod ID '%s' is located in:\n"
+                     "                   %s\\%s%s\n\n",
+                     id, active_scan_dir, mod_source,
+                     scan_manifest_only ? " (Currently inactive/refused)" : "");
+    }
 
     for (int i = 0; i < id_count; i++) {
         if (_stricmp((mod_ids + i)->key, id) == 0) {
@@ -544,6 +609,8 @@ void register_mod_id(const char *id, const char *mod_source) {
 }
 
 void register_patch_file(const char *filename, const char *mod_source) {
+    if (scan_manifest_only) return;
+
     const char *slash1 = strrchr(filename, '/');
     const char *slash2 = strrchr(filename, '\\');
     const char *base_name = filename;
@@ -656,9 +723,9 @@ void parse_json_stream(FILE *f, const char *mod_source) {
 /* ============================================================================
  * SECTION 800: NATIVE .ZIP CENTRAL DIRECTORY & PURE-C IN-MEMORY JSON SCANNER
  * Reads the binary End-of-Central-Directory (0x06054b50) at the end of a .zip
- * archive, walks every Central Directory header (0x02014b50), and decompresses
- * hellforge-mod.json directly in memory using a self-contained RFC-1951 Deflate
- * decompressor (zero child processes, zero network APIs, zero ntdll imports).
+ * archive, walks every Central Directory header (0x02014b50), skips disabled
+ * internal option folders, and decompresses hellforge-mod.json in memory
+ * using a self-contained RFC-1951 Deflate decompressor.
  * ============================================================================ */
 typedef struct {
     const uint8_t *src;
@@ -672,6 +739,31 @@ typedef struct {
     uint16_t counts[16];
     uint16_t symbols[288];
 } HuffTree;
+
+int is_disabled_subpath(const char *rel_path) {
+    if (!rel_path || !*rel_path) return 0;
+    const char *p = rel_path;
+    while (*p) {
+        const char *seg_start = p;
+        while (*p && *p != '/' && *p != '\\') p++;
+        size_t seg_len = (size_t)(p - seg_start);
+        if (seg_len > 0 && seg_len < 64) {
+            char seg[64] = {0};
+            strncpy(seg, seg_start, seg_len);
+            if (_stricmp(seg, "disabled") == 0 ||
+                _stricmp(seg, "inactive") == 0 ||
+                _stricmp(seg, "optional") == 0 ||
+                _stricmp(seg, "options") == 0 ||
+                _stricmp(seg, "backup") == 0 ||
+                _stricmp(seg, "unused") == 0 ||
+                _stricmp(seg, "alt") == 0) {
+                return 1;
+            }
+        }
+        if (*p == '/' || *p == '\\') p++;
+    }
+    return 0;
+}
 
 uint32_t bs_read_bits(BitStream *bs, int n) {
     while (bs->bit_cnt < n) {
@@ -719,7 +811,6 @@ int decode_huff_sym(BitStream *bs, const HuffTree *tree) {
     }
     return -1;
 }
-
 size_t inflate_raw_deflate(const uint8_t *comp, size_t comp_len, uint8_t *out, size_t out_cap) {
     static const uint16_t len_base[29] = {
         3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
@@ -860,12 +951,12 @@ void parse_json_buffer(const char *json_text, size_t json_len, const char *mod_s
 
     if (*found_id != '\0') {
         register_mod_id(found_id, mod_source);
-    } else {
+    } else if (!scan_manifest_only) {
         ModCompatInfo *info = get_or_add_compat(mod_source);
         if (info) info->has_manifest = 1;
     }
 
-    if (*found_hf != '\0') {
+    if (!scan_manifest_only && *found_hf != '\0') {
         ModCompatInfo *info = get_or_add_compat(mod_source);
         if (info) {
             strncpy(info->hf_target, found_hf, sizeof(info->hf_target) - 1);
@@ -977,12 +1068,14 @@ void scan_zip_archive(const char *zip_path, const char *zip_name) {
         if (name_len > read_len) _fseeki64(f, name_len - read_len, SEEK_CUR);
         _fseeki64(f, extra_len + comment_len, SEEK_CUR);
 
+        if (is_disabled_subpath(entry_name)) continue;
+
         register_mod_file_feature(zip_name, entry_name, entry_year);
 
         size_t elen = strlen(entry_name);
         if (elen >= 18 && _stricmp(entry_name + elen - 18, "hellforge-mod.json") == 0) {
             extract_and_parse_zip_manifest(f, local_off, method, comp_size, uncomp_size, zip_name);
-        } else if (strstr(entry_name, ".patch_") != NULL) {
+        } else if (!scan_manifest_only && strstr(entry_name, ".patch_") != NULL) {
             register_patch_file(entry_name, zip_name);
         }
     }
@@ -992,7 +1085,8 @@ void scan_zip_archive(const char *zip_path, const char *zip_name) {
 /* ============================================================================
  * SECTION 900: RECURSIVE UNPACKED DIRECTORY SCANNER
  * Walks through unpacked mod folders looking for hellforge-mod.json, binary
- * .patch_ files, .dll plugins, and file timestamps for compatibility checks.
+ * .patch_ files, .dll plugins, and file timestamps for compatibility checks,
+ * skipping disabled/optional sub-option folders.
  * ============================================================================ */
 void scan_directory(const char *base_path, const char *root_mod_name) {
     char search_path[MAX_PATH];
@@ -1005,12 +1099,15 @@ void scan_directory(const char *base_path, const char *root_mod_name) {
     do {
         if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
 
-        char full_path[MAX_PATH];
-        snprintf(full_path, sizeof(full_path), "%s\\%s", base_path, fd.cFileName);
-
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (is_disabled_subpath(fd.cFileName)) continue;
+            char full_path[MAX_PATH];
+            snprintf(full_path, sizeof(full_path), "%s\\%s", base_path, fd.cFileName);
             scan_directory(full_path, root_mod_name);
         } else {
+            char full_path[MAX_PATH];
+            snprintf(full_path, sizeof(full_path), "%s\\%s", base_path, fd.cFileName);
+
             SYSTEMTIME st;
             int file_year = 0;
             if (FileTimeToSystemTime(&fd.ftLastWriteTime, &st)) file_year = st.wYear;
@@ -1023,7 +1120,7 @@ void scan_directory(const char *base_path, const char *root_mod_name) {
                     parse_json_stream(jf, root_mod_name);
                     fclose(jf);
                 }
-            } else if (strstr(fd.cFileName, ".patch_") != NULL) {
+            } else if (!scan_manifest_only && strstr(fd.cFileName, ".patch_") != NULL) {
                 register_patch_file(fd.cFileName, root_mod_name);
             }
         }
@@ -1035,8 +1132,8 @@ void scan_directory(const char *base_path, const char *root_mod_name) {
 /* ============================================================================
  * SECTION 1000: LATEST SESSION RUNTIME LOG PARSER
  * Locates the newest session folder inside <HellForge>\logs\sessions and
- * scans modloader.log for conflict, collision, overwrite, or refusal warnings
- * while ignoring benign "0 refused" / "0 failed" status summaries.
+ * scans modloader.log for conflict, collision, overwrite, or refusal warnings,
+ * ignores benign "0 refused" lines, and explains deferred table-wait notes.
  * ============================================================================ */
 void scan_latest_session_log(const char *hellforge_root) {
     char sessions_search[MAX_PATH];
@@ -1072,8 +1169,18 @@ void scan_latest_session_log(const char *hellforge_root) {
     gui_print("\n--- Latest Session Runtime Log (%s) ---\n", newest_folder);
     char line[LINE_BUF];
     int log_hits = 0;
+    int noted_waiting_tables = 0;
 
     while (fgets(line, sizeof(line), lf)) {
+        if (!noted_waiting_tables && stristr_contains(line, "waiting for their tables")) {
+            gui_print("[INFO] %s"
+                      "       -> Plain-English Note: Completely normal (not an error). Deferred stat/data\n"
+                      "          edits are queued until Helldivers 2 loads those tables into memory\n"
+                      "          (entering the Super Destroyer, opening the Armory, or loading a mission).\n",
+                      line);
+            noted_waiting_tables = 1;
+        }
+
         if (stristr_contains(line, "0 refused") ||
             stristr_contains(line, "0 failed") ||
             stristr_contains(line, "0 error")) {
@@ -1209,7 +1316,6 @@ void print_compat_summary(void) {
         tab_print(3, "* Raw Vanilla .patch_ Mods: 0 found (All scanned mods include HellForge manifests).\n");
     }
 }
-
 void analyze_load_order(const char *hellforge_root) {
     char sessions_search[MAX_PATH];
     snprintf(sessions_search, sizeof(sessions_search), "%s\\logs\\sessions\\*", hellforge_root);
@@ -1297,11 +1403,11 @@ void print_layman_summary(int using_modpack) {
 
     gui_print("1. DUPLICATE MOD CHECK (WILL HELLFORGE BLOCK ANY MODS?)\n");
     if (dup_id_count == 0) {
-        gui_print("   * Good news: 0 duplicate mod IDs were found across your %d active mods.\n", id_count);
-        gui_print("   * HellForge will not refuse or block any of your active mods from loading.\n\n");
+        gui_print("   * Good news: 0 duplicate mod IDs were found across %d scanned mod manifest(s).\n", id_count);
+        gui_print("   * HellForge will not refuse or block any of your mods due to duplicate IDs.\n\n");
     } else {
         gui_print("   * Action needed: %d duplicate mod ID(s) were found (see [ID CONFLICT] paths above).\n", dup_id_count);
-        gui_print("   * Delete the older duplicate .zip or folder so HellForge doesn't block both.\n\n");
+        gui_print("   * Delete or rename the duplicate .zip or folder so HellForge doesn't block them.\n\n");
     }
 
     gui_print("2. SHARED GAME FILE OVERLAPS (WHO OVERWRITES WHOM & WHERE?)\n");
@@ -1379,7 +1485,7 @@ void print_layman_summary(int using_modpack) {
 
     if (real_overlap_count == 0) {
         gui_print("   * Good news: 0 direct asset/gameplay archive conflicts were found.\n\n");
-        if (dup_id_count == 0 && runtime_warning_count == 0) {
+        if (dup_id_count == 0 && runtime_warning_count == 0 && problem_id_count == 0) {
             tab_print(1, "Good news: 0 direct asset archive conflicts or duplicate IDs were found.\n");
         }
     } else {
@@ -1393,7 +1499,7 @@ void print_layman_summary(int using_modpack) {
     if (using_modpack) {
         gui_print("   * Note: Your mods are currently grouped inside a HellForge Modpack.\n");
         gui_print("     Open that Modpack in HellForge's Mods tab and arrange them in this order:\n\n");
-        tab_print(2, "* Note: Your mods are grouped inside a HellForge Modpack.\n"
+        tab_print(2, "* Note: Your mods are currently grouped inside a HellForge Modpack.\n"
                      "  Open that Modpack in HellForge's Mods tab and arrange them in this order:\n\n");
     } else {
         gui_print("   * Arrange your mods in HellForge's Mods tab from Top to Bottom:\n\n");
@@ -1404,22 +1510,8 @@ void print_layman_summary(int using_modpack) {
     int all_mod_count = 0;
 
     if (all_mods) {
-        for (int i = 0; i < id_count; i++) {
-            const char *src = (mod_ids + i)->mod_source;
-            if (is_hellforge_builtin(src)) continue;
-            int exists = 0;
-            for (int k = 0; k < all_mod_count; k++) {
-                if (_stricmp((all_mods + k)->id, src) == 0) { exists = 1; break; }
-            }
-            if (!exists && all_mod_count < MAX_ENTRIES) {
-                LoadOrderItem *dst = all_mods + all_mod_count;
-                strncpy(dst->id, src, MAX_STR - 1);
-                *(dst->id + MAX_STR - 1) = '\0';
-                all_mod_count++;
-            }
-        }
-        for (int i = 0; i < patch_count; i++) {
-            const char *src = (patch_files + i)->mod_source;
+        for (int i = 0; i < compat_count; i++) {
+            const char *src = (compat_list + i)->mod_source;
             if (is_hellforge_builtin(src)) continue;
             int exists = 0;
             for (int k = 0; k < all_mod_count; k++) {
@@ -1528,10 +1620,10 @@ void save_report_to_file(HWND hwnd) {
 
 /* ============================================================================
  * SECTION 1300: MASTER SCAN CONTROLLER (TRIGGERED BY "SCAN" BUTTON)
- * Resets previous results and all 5 sidebar tab buffers, scans active mods,
- * checks session logs and HellForge 0.5 compatibility, builds the itemized
- * plain-English recap in both the Full Report and '01 OVERVIEW' tab, and
- * refreshes the HellForge dark UI.
+ * Resets previous results and all 5 sidebar tab buffers, scans active mods
+ * for asset overlaps while checking ALL mod manifests (including disabled/
+ * refused mods) to catch duplicate IDs like pack.pack, checks session logs
+ * and HellForge 0.5 compatibility, and refreshes the HellForge dark UI.
  * ============================================================================ */
 void run_conflict_scan(HWND hwnd, const char *selected_path) {
     id_count              = 0;
@@ -1542,11 +1634,12 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
     runtime_warning_count = 0;
     conflict_count        = 0;
     scan_completed        = 0;
+    scan_manifest_only    = 0;
     output_len            = 0;
     *output_buffer        = '\0';
     *active_scan_dir      = '\0';
 
-    for (int t = 0; t < 5; t++) {
+    for (int t = 0; t < NUM_TABS; t++) {
         tab_lens[t] = 0;
         *tab_buffers[t] = '\0';
     }
@@ -1603,7 +1696,8 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
 
     gui_print("=== Scanning Active Mods in: %s ===\n", target_mods_dir);
     if (active_filter_enabled) {
-        gui_print("Filter: Active HellForge mods only (%d active entries loaded from session/config).\n\n",
+        gui_print("Filter: Active HellForge mods only for asset overlaps (%d active entries loaded).\n"
+                  "        (All mod manifests are still checked for duplicate/problem IDs like pack.pack)\n\n",
                   active_token_count);
     } else {
         gui_print("Filter: No active session/config filter found; scanning all non-built-in mods.\n\n");
@@ -1611,10 +1705,16 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
 
     do {
         if (*fd.cFileName == '.') continue;
-        if (!is_mod_toggled_active(fd.cFileName, NULL)) {
-            if (!is_hellforge_builtin(fd.cFileName)) skipped_inactive_count++;
-            continue;
+        if (is_hellforge_builtin(fd.cFileName)) continue;
+
+        int is_active = is_mod_toggled_active(fd.cFileName, NULL);
+        if (!is_active) {
+            skipped_inactive_count++;
+            scan_manifest_only = 1;
+        } else {
+            scan_manifest_only = 0;
         }
+
         char item_path[MAX_PATH];
         snprintf(item_path, sizeof(item_path), "%s\\%s", target_mods_dir, fd.cFileName);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
@@ -1627,9 +1727,10 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
         }
     } while (FindNextFileA(hFind, &fd));
     FindClose(hFind);
-
+    scan_manifest_only = 0;
     if (skipped_inactive_count > 0) {
-        gui_print("Skipped %d inactive/disabled mod(s) in %s.\n", skipped_inactive_count, target_mods_dir);
+        gui_print("Skipped asset overlap scanning for %d inactive/refused mod(s) in %s.\n",
+                  skipped_inactive_count, target_mods_dir);
     }
     if (conflict_count == 0) {
         gui_print("No duplicate mod IDs or direct asset overlaps detected among active mods.\n");
@@ -1638,11 +1739,13 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
     scan_latest_session_log(hellforge_root);
     analyze_load_order(hellforge_root);
 
+    int active_manifest_mods = 0;
     int raw_patch_only_mods = 0;
     for (int i = 0; i < compat_count; i++) {
-        if (!(compat_list + i)->has_manifest && (compat_list + i)->has_patch) raw_patch_only_mods++;
+        if ((compat_list + i)->has_manifest) active_manifest_mods++;
+        else if ((compat_list + i)->has_patch) raw_patch_only_mods++;
     }
-    int other_mods = compat_count - id_count - raw_patch_only_mods;
+    int other_mods = compat_count - active_manifest_mods - raw_patch_only_mods;
     if (other_mods < 0) other_mods = 0;
 
     gui_print("\n====================================================================\n");
@@ -1651,26 +1754,25 @@ void run_conflict_scan(HWND hwnd, const char *selected_path) {
 
     tab_print(0, "=== DIAGNOSTIC OVERVIEW (%s) ===\n\n", target_mods_dir);
 
-    const char *recap_targets[2] = { NULL, NULL };
-    (void)recap_targets;
-
     for (int pass = 0; pass < 2; pass++) {
         if (pass == 0) {
-            gui_print("   * Scanned %d active mod(s) total:\n", compat_count);
-            gui_print("       - %d mod(s) with a HellForge manifest (hellforge-mod.json)\n", id_count);
+            gui_print("   * Scanned %d active mod(s) total (plus %d total manifest IDs checked):\n",
+                      compat_count, id_count);
+            gui_print("       - %d active mod(s) with a HellForge manifest (hellforge-mod.json)\n", active_manifest_mods);
             gui_print("       - %d raw .patch_ mod(s) without a HellForge manifest\n", raw_patch_only_mods);
             if (other_mods > 0) {
                 gui_print("       - %d script/data/other folder(s) without a manifest or .patch_ file\n", other_mods);
             }
-            gui_print("   * Inspected %d binary .patch_ game archive target(s) across those mods.\n", patch_count);
+            gui_print("   * Inspected %d binary .patch_ game archive target(s) across active mods.\n", patch_count);
         } else {
-            tab_print(0, "* Scanned %d active mod(s) total:\n", compat_count);
-            tab_print(0, "    - %d mod(s) with a HellForge manifest (hellforge-mod.json)\n", id_count);
+            tab_print(0, "* Scanned %d active mod(s) total (plus %d total manifest IDs checked):\n",
+                      compat_count, id_count);
+            tab_print(0, "    - %d active mod(s) with a HellForge manifest (hellforge-mod.json)\n", active_manifest_mods);
             tab_print(0, "    - %d raw .patch_ mod(s) without a HellForge manifest\n", raw_patch_only_mods);
             if (other_mods > 0) {
                 tab_print(0, "    - %d script/data/other folder(s) without a manifest or .patch_ file\n", other_mods);
             }
-            tab_print(0, "* Inspected %d binary .patch_ game archive target(s) across those mods.\n\n", patch_count);
+            tab_print(0, "* Inspected %d binary .patch_ game archive target(s) across active mods.\n\n", patch_count);
         }
     }
 
@@ -2075,16 +2177,31 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 
 /* ============================================================================
  * SECTION 1500: APPLICATION ENTRY POINT (WINMAIN)
- * Initializes COM for the native Windows folder picker, registers the main
- * HellForge Dark UI window class with WS_CLIPCHILDREN, and runs the message loop.
+ * Enforces a single running instance via a named Win32 mutex, initializes COM
+ * for the native Windows folder picker, registers the main HellForge Dark UI
+ * window class with WS_CLIPCHILDREN, and runs the message loop.
  * ============================================================================ */
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
     (void)hPrevInstance;
     (void)lpCmdLine;
 
+    const char CLASS_NAME[] = "HellForgeModConflictToolClass";
+
+    HANDLE hMutex = CreateMutexA(NULL, TRUE, "Local\\HFMCT_SingleInstance_Mutex_v1");
+    if (hMutex != NULL && GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND hExistingWnd = FindWindowA(CLASS_NAME, NULL);
+        if (hExistingWnd != NULL) {
+            if (IsIconic(hExistingWnd)) {
+                ShowWindow(hExistingWnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hExistingWnd);
+        }
+        CloseHandle(hMutex);
+        return 0;
+    }
+
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 
-    const char CLASS_NAME[] = "HellForgeModConflictToolClass";
     WNDCLASSA wc = {0};
     wc.lpfnWndProc   = WindowProc;
     wc.hInstance     = hInstance;
@@ -2103,6 +2220,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     if (!hwnd) {
         CoUninitialize();
+        if (hMutex != NULL) {
+            ReleaseMutex(hMutex);
+            CloseHandle(hMutex);
+        }
         return 0;
     }
 
@@ -2116,5 +2237,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     }
 
     CoUninitialize();
+    if (hMutex != NULL) {
+        ReleaseMutex(hMutex);
+        CloseHandle(hMutex);
+    }
     return 0;
 }
