@@ -95,3 +95,100 @@ static HICON create_hfmct_mini_window_icon(int size) {
     return hIcon;
 }
 #endif
+#ifdef _WIN32
+int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
+    (void)hPrevInstance;
+    (void)lpCmdLine;
+
+    const char CLASS_NAME[] = "HellForgeModConflictToolClass";
+
+    HANDLE hMutex = CreateMutexA(NULL, TRUE, "Local\\HFMCT_SingleInstance_Mutex_v1");
+    if (hMutex != NULL && GetLastError() == ERROR_ALREADY_EXISTS) {
+        MessageBoxA(NULL,
+                    "HellForge Mod Conflict Tool (HFMCT) is already running.",
+                    "HellForge Mod Conflict Tool",
+                    MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+
+        HWND hExistingWnd = FindWindowA(CLASS_NAME, NULL);
+        if (hExistingWnd != NULL) {
+            if (IsIconic(hExistingWnd)) ShowWindow(hExistingWnd, SW_RESTORE);
+            SetForegroundWindow(hExistingWnd);
+        }
+        CloseHandle(hMutex);
+        return 0;
+    }
+
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+
+    HICON hIconBig   = create_hfmct_mini_window_icon(32);
+    HICON hIconSmall = create_hfmct_mini_window_icon(16);
+
+    WNDCLASSA wc = {0};
+    wc.lpfnWndProc   = WindowProc;
+    wc.hInstance     = hInstance;
+    wc.lpszClassName = CLASS_NAME;
+    wc.hbrBackground = NULL;
+    wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+    wc.hIcon         = hIconBig ? hIconBig : LoadIcon(NULL, IDI_APPLICATION);
+    RegisterClassA(&wc);
+
+    HWND hwnd = CreateWindowExA(
+        0, CLASS_NAME, "HellForge Mod Conflict Tool v" APP_VERSION,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        CW_USEDEFAULT, CW_USEDEFAULT, 980, 620,
+        NULL, NULL, hInstance, NULL
+    );
+
+    if (!hwnd) {
+        if (hIconBig)   DestroyIcon(hIconBig);
+        if (hIconSmall) DestroyIcon(hIconSmall);
+        CoUninitialize();
+        if (hMutex != NULL) { ReleaseMutex(hMutex); CloseHandle(hMutex); }
+        return 0;
+    }
+
+    if (hIconBig)   SendMessageA(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)hIconBig);
+    if (hIconSmall) SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hIconSmall);
+
+    ShowWindow(hwnd, nCmdShow);
+    UpdateWindow(hwnd);
+
+    MSG msg;
+    while (GetMessageA(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageA(&msg);
+    }
+
+    if (hIconBig)   DestroyIcon(hIconBig);
+    if (hIconSmall) DestroyIcon(hIconSmall);
+    CoUninitialize();
+    if (hMutex != NULL) { ReleaseMutex(hMutex); CloseHandle(hMutex); }
+    return 0;
+}
+#else
+int main(int argc, char **argv) {
+    gtk_init(&argc, &argv);
+
+    int lock_fd = open("/tmp/hfmct_single_instance.lock", O_CREAT | O_RDWR, 0666);
+    if (lock_fd >= 0 && flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+        GtkWidget *dlg = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL,
+            GTK_MESSAGE_WARNING, GTK_BUTTONS_OK,
+            "HellForge Mod Conflict Tool (HFMCT) is already running.");
+        gtk_window_set_title(GTK_WINDOW(dlg), "HellForge Mod Conflict Tool");
+        gtk_window_set_keep_above(GTK_WINDOW(dlg), TRUE);
+        gtk_dialog_run(GTK_DIALOG(dlg));
+        gtk_widget_destroy(dlg);
+        close(lock_fd);
+        return 0;
+    }
+
+    build_gtk_ui();
+    gtk_main();
+
+    if (lock_fd >= 0) {
+        flock(lock_fd, LOCK_UN);
+        close(lock_fd);
+    }
+    return 0;
+}
+#endif
