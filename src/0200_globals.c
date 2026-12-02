@@ -1,5 +1,5 @@
 /* ============================================================================
- * FILE: src/0100_globals.c (SECTIONS 100–200)
+ * FILE: src/0200_globals.c (SECTION 200)
  * Allocates global state arrays, counters, tab buffers, and OS UI handles.
  * ============================================================================ */
 #include "hfmct.h"
