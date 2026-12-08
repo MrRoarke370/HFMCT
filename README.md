@@ -24,6 +24,7 @@ windres version.rc -O coff -o version.res
 gcc -O1 -Wall -Wextra -fno-unwind-tables -fno-asynchronous-unwind-tables -DAPP_VERSION='"0.5.1"' src/*.c version.res -o HFMCT-v0.5.1.exe -mwindows -Wl,--nxcompat -Wl,--dynamicbase -Wl,--high-entropy-va -lcomdlg32 -lshell32 -lole32 -ldwmapi -lgdi32 -luser32
 strip --strip-debug HFMCT-v0.5.1.exe
 
+```
 
 ### Linux (GCC + GTK3)
 ```bash
