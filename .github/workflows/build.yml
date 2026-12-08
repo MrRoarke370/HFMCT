@@ -17,15 +17,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Compile Windows Resource File
+        shell: cmd
         run: windres version.rc -O coff -o version.res
 
       - name: Compile HFMCT v0.5.1 Windows Executable
+        shell: cmd
         run: |
-          gcc -O1 -Wall -Wextra -fno-unwind-tables -fno-asynchronous-unwind-tables -DAPP_VERSION='"0.5.1"' `
-            src/*.c version.res `
-            -o HFMCT-v0.5.1.exe `
-            -mwindows -Wl,--nxcompat -Wl,--dynamicbase -Wl,--high-entropy-va `
-            -lcomdlg32 -lshell32 -lole32 -ldwmapi -lgdi32 -luser32
+          gcc -O1 -Wall -Wextra -fno-unwind-tables -fno-asynchronous-unwind-tables -DAPP_VERSION=\"0.5.1\" src/*.c version.res -o HFMCT-v0.5.1.exe -mwindows -Wl,--nxcompat -Wl,--dynamicbase -Wl,--high-entropy-va -lcomdlg32 -lshell32 -lole32 -ldwmapi -lgdi32 -luser32
           strip --strip-debug HFMCT-v0.5.1.exe
 
       - name: Upload Windows Artifact
