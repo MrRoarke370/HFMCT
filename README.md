@@ -28,5 +28,6 @@ strip --strip-debug HFMCT-v0.5.1.exe
 ### Linux (GCC + GTK3)
 ```bash
 sudo apt-get install -y gcc libgtk-3-dev pkg-config
-gcc -O2 -Wall -Wextra -DAPP_VERSION='"0.5.1"' src/*.c -o HFMCT-v0.5.1-Linux $(pkg-config --cflags --libs gtk+-3.0)
+gcc -O2 -Wall -Wextra -DAPP_VERSION='"0.5.1"' src/*.c -o HFMCT-v0.5.1-Linux \$(pkg-config --cflags --libs gtk+-3.0)
+
 
