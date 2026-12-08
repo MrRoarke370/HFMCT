@@ -21,11 +21,12 @@ Quick Start — Windows
 ### Windows (MinGW-w64 GCC)
 ```bash
 windres version.rc -O coff -o version.res
-gcc -O2 -Wall -Wextra -DAPP_VERSION='"0.5.0"' src/*.c version.res -o HFMCT-v0.5.0.exe -mwindows -lcomdlg32 -lshell32 -lole32 -ldwmapi -lgdi32 -luser32
-```
+gcc -O1 -Wall -Wextra -fno-unwind-tables -fno-asynchronous-unwind-tables -DAPP_VERSION='"0.5.1"' src/*.c version.res -o HFMCT-v0.5.1.exe -mwindows -Wl,--nxcompat -Wl,--dynamicbase -Wl,--high-entropy-va -lcomdlg32 -lshell32 -lole32 -ldwmapi -lgdi32 -luser32
+strip --strip-debug HFMCT-v0.5.1.exe
+
 
 ### Linux (GCC + GTK3)
 ```bash
 sudo apt-get install -y gcc libgtk-3-dev pkg-config
-gcc -O2 -Wall -Wextra -DAPP_VERSION='"0.5.0"' src/*.c -o HFMCT-v0.5.0-Linux \$(pkg-config --cflags --libs gtk+-3.0)
-```
+gcc -O2 -Wall -Wextra -DAPP_VERSION='"0.5.1"' src/*.c -o HFMCT-v0.5.1-Linux $(pkg-config --cflags --libs gtk+-3.0)
+
