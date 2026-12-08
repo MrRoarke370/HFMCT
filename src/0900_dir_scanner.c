@@ -1,5 +1,5 @@
 /* ============================================================================
- * FILE: src/0900_dir_scanner.c (SECTION 900)
+ * FILE: src/0900_dir_scanner.c (SECTION 900 - PART 1 OF 2)
  * Walks unpacked mod folders in two passes across Windows and Linux: first
  * locating hellforge-mod.json, then inspecting .patch_ CRC32s and .lua files.
  * ============================================================================ */
