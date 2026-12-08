@@ -1,6 +1,6 @@
 /* ============================================================================
  * FILE: src/hfmct.h (PART 1 OF 2)
- * Shared cross-platform headers, constants, and data structures for v0.5.0.
+ * Shared cross-platform headers, constants, and data structures for v0.5.1.
  * ============================================================================ */
 #ifndef HFMCT_H
 #define HFMCT_H
@@ -46,7 +46,7 @@
 #include <stdint.h>
 
 #ifndef APP_VERSION
-#define APP_VERSION "0.5.0"
+#define APP_VERSION "0.5.1"
 #endif
 
 #define ID_EDIT_PATH        101
