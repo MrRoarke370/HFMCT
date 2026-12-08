@@ -14,10 +14,6 @@ Quick Start — Windows
 1. Download HFMCT-v0.5.1.exe from the Releases page.
 2. Run the executable directly (no installation needed), click Browse... to select your HellForge or mods folder, click Scan for Conflicts, and use the sidebar or export button to save HFMCT_v0.5.1_Scan_Report.txt.
 
-Quick Start & Source Information
-
-For Linux and Steam Deck instructions, load order priority tiers (Tiers 1–5), custom hashlists, building from source, and final testing instructions, please refer to the project repository on GitHub.
-
 ---
 
 ## Building from Source (`src/*.c`)
