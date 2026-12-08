@@ -5,10 +5,11 @@ A lightweight, 100% offline conflict scanner, Lua 5.1 script inspector, load-ord
 
 What's New in v0.5.1
 
-• Security & Metadata: Adds Windows PE manifest (app.manifest), linker flags (--nxcompat, --dynamicbase, --high-entropy-va), and strips debug data to prevent false positives.
-• Compatibility & Detection: Scans for Lua 5.1 vs. LuaJIT conflicts, duplicate relative paths (mods/.../*.lua), Chef Shared Loader requirements, 4 MB size limits, translation pack order, and CRC32 CRC matching for shared .patch_ archives.
-• Reporting & Structure: Cleans display names from Nexus metadata and uses a modular 15-file src/ architecture (0100–1500) plus src/hfmct.h.
+## What's New in v0.5.1
 
+* **Security & Metadata:** Adds Windows PE manifest (`app.manifest`), linker flags (`--nxcompat`, `--dynamicbase`, `--high-entropy-va`), and strips debug data to prevent false positives.
+* **Compatibility & Detection:** Scans for Lua 5.1 vs. LuaJIT conflicts, duplicate relative paths (`mods/.../*.lua`), Chef Shared Loader requirements, 4 MB size limits, translation pack order, and CRC32 matching for shared `.patch_` archives.
+* **Reporting & Structure:** Cleans display names from Nexus metadata and uses a modular 15-file `src/` architecture (`0100`–`1500`) plus `src/hfmct.h`.
 
 Quick Start — Windows
 
